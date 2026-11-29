@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +64,16 @@ private const val SHEET_START_FRACTION = 0.50f
  * 传不到面板自己的关闭手势 —— 所以由 [SteppedBottomSheet] 自己攒位移判关闭。
  */
 private val PULL_DOWN_TO_DISMISS = 72.dp
+
+/**
+ * 标题行里的控件（左主操作 / 右侧胶囊）按住时，让面板自己的拖动暂时让位。
+ *
+ * 控件区在 header 浮层上，命中到不了列表，但 header 容器那条 draggable 仍在：
+ * 按住按钮下滑会被它当成拖面板、甚至攒够距离关掉面板。控件把自己的手势吃掉后，
+ * 再通过这个开关把 header 的拖动临时关掉，抬起即恢复。调用方只要在控件的
+ * pointerInput 里 set(true)/set(false) 即可，不用自己接状态。
+ */
+val LocalHeaderControlHeld = compositionLocalOf<(Boolean) -> Unit> { {} }
 
 /**
  * 高度可连续调节的底部弹出（全项目统一）
@@ -235,6 +246,10 @@ fun SteppedBottomSheet(
                 content()
             }
             if (header != null) {
+                // 控件按住期间把 header 拖动关掉：header 浮层盖在列表上，命中到不了
+                // 列表，但这条 draggable 还在 —— 按住按钮下滑会被当拖面板、甚至关掉。
+                // 控件在 pointerInput 里 set(true/false)，这里即时停用。
+                var controlHeld by remember { mutableStateOf(false) }
                 Box(
                     Modifier
                         .align(Alignment.TopCenter)
@@ -245,11 +260,15 @@ fun SteppedBottomSheet(
                         .draggable(
                             state = headerDrag,
                             orientation = Orientation.Vertical,
-                            enabled = headerDragEnabled,
+                            enabled = headerDragEnabled && !controlHeld,
                             onDragStopped = { pullDown = 0f },
                         ),
                 ) {
-                    header(fraction >= SHEET_MAX_FRACTION)
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        LocalHeaderControlHeld provides { controlHeld = it },
+                    ) {
+                        header(fraction >= SHEET_MAX_FRACTION)
+                    }
                 }
             }
             // 提示条：画在面板自己的窗口里、贴面板底边。页面那份压不过这个 window，

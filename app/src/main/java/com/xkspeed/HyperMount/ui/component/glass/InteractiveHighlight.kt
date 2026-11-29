@@ -40,6 +40,16 @@ class InteractiveHighlight(
      * 参数是手指按下点（本节点局部坐标），判定逻辑交给调用方。
      */
     private val onTapAt: ((Offset) -> Unit)? = null,
+    /** 高光强度：面板标题行在无玻璃底的低档位传 0，避免空按钮上还泛一团光 */
+    private val glowAlpha: () -> Float = { 1f },
+    /**
+     * 拖动时消费指针事件：面板标题行的左右控件用它挡住父级 header 的 draggable，
+     * 按住控件下滑就不会调高度 / 关闭面板。Main pass 子先于父，这里 consume 后
+     * 父级 draggable 的 slop 检测看到 isConsumed 就取消。
+     */
+    private val consumeDrag: Boolean = false,
+    /** 按住 / 松开的回调：面板标题行借此临时关掉 header 的 draggable */
+    private val onHeldChange: (Boolean) -> Unit = {},
 ) {
     private val press = Animatable(0f, 0.001f)
     private val location = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
@@ -97,7 +107,9 @@ half4 main(float2 coord) {
         }
 
     val modifier = Modifier.drawWithContent {
-        val progress = press.value
+        // 高光整体强度再乘一层外部开关：面板低档位没有玻璃底时压到 0，
+        // 表现和左侧那颗一样（只剩图标缩放 + 微倾，不泛白光）
+        val progress = press.value * glowAlpha().coerceIn(0f, 1f)
         if (progress > 0f) {
             val center = position(size, location.value)
             // 半径：给了固定基数就用它 否则按节点短边 1.5 倍
@@ -148,12 +160,14 @@ half4 main(float2 coord) {
             onDragStart = { down ->
                 start = down.position
                 dragDistance = 0f
+                onHeldChange(true)
                 animationScope.launch {
                     launch { press.animateTo(1f, spring(0.5f, 300f, 0.001f)) }
                     launch { location.snapTo(start) }
                 }
             },
             onDragEnd = {
+                onHeldChange(false)
                 animationScope.launch {
                     launch { press.animateTo(0f, spring(0.5f, 300f, 0.001f)) }
                     launch { location.animateTo(start, spring(0.5f, 300f, Offset.VisibilityThreshold)) }
@@ -163,6 +177,7 @@ half4 main(float2 coord) {
                 }
             },
             onDragCancel = {
+                onHeldChange(false)
                 animationScope.launch {
                     press.animateTo(0f, spring(0.5f, 300f, 0.001f))
                     location.animateTo(start, spring(0.5f, 300f, Offset.VisibilityThreshold))
@@ -171,6 +186,9 @@ half4 main(float2 coord) {
         ) { change, _ ->
             dragDistance += change.positionChange().getDistance()
             animationScope.launch { location.snapTo(change.position) }
+            // Main pass 子先于父：这里吃掉位移，父级 header draggable 的
+            // awaitTouchSlopOrCancellation 看到 isConsumed 就放弃这次手势
+            if (consumeDrag) change.consume()
         }
     }
 

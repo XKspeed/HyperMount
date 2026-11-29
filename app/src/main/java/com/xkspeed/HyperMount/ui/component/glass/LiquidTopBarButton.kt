@@ -83,6 +83,12 @@ fun LiquidTopBarButton(
     containerColor: Color = Color.Unspecified,
     draggable: Boolean = false,
     adaptiveLuminance: Boolean = false,
+    /** 高光强度：底部面板低档位没有玻璃底时传 0，避免空按钮还泛一团光 */
+    glowAlpha: () -> Float = { 1f },
+    /** 按住 / 松开：底部面板借此临时关掉 header 拖动 */
+    onHeldChange: (Boolean) -> Unit = {},
+    /** 拖动时消费事件，挡住父级面板拖动 */
+    consumeDrag: Boolean = false,
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     val isLightTheme = !isInDarkTheme()
@@ -114,7 +120,10 @@ fun LiquidTopBarButton(
             onTap = {
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
                 currentOnClick()
-            }
+            },
+            glowAlpha = glowAlpha,
+            onHeldChange = onHeldChange,
+            consumeDrag = consumeDrag,
         )
     }
 

@@ -58,6 +58,7 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop as GlassLayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop as glassLayerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberGlassBackdrop
+import com.xkspeed.HyperMount.ui.component.LocalHeaderControlHeld
 import com.xkspeed.HyperMount.ui.component.glass.InteractiveHighlight
 import com.xkspeed.HyperMount.ui.component.glass.LiquidGlassPill
 import com.xkspeed.HyperMount.ui.component.glass.LiquidTopBarButton
@@ -196,12 +197,18 @@ fun GlassSheetHeader(
         }
     }
 
-    // 玻璃底只在拉满时出现：左右两块共用同一个进度，一起淡入淡出
+    // 玻璃底：拉满时淡入；搜索态强制拉满 —— 整行成了输入框，没底色看不清字，
+    // 不再等面板拉到 80% 档。200ms 与胶囊展开动画同步，结束时正好不透明。
+    // 左右两块共用同一进度，一起淡入淡出
     val glass by animateFloatAsState(
-        targetValue = if (expanded) 1f else 0f,
-        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        targetValue = if (expanded || searching) 1f else 0f,
+        animationSpec = tween(SEARCH_ANIM_MS, easing = FastOutSlowInEasing),
         label = "headerGlass",
     )
+    // 面板给的开关：左右控件按住时通知它临时关掉 header 拖动
+    val holdControl = LocalHeaderControlHeld.current
+    // 光晕跟着玻璃底走：低档位没有底色就不泛光，和主界面顶栏那颗一致
+    val glowAlpha = { glass }
 
     Box(Modifier.fillMaxWidth().height(SHEET_HEADER_HEIGHT)) {
         // 遮罩：位置全部以「标题行顶端 = 0」量，层高就是 72dp。
@@ -290,6 +297,9 @@ fun GlassSheetHeader(
                 InteractiveHighlight(
                     animationScope = pressScope,
                     onTapAt = { pos -> pillTapState.value(pos) },
+                    glowAlpha = glowAlpha,
+                    onHeldChange = holdControl,
+                    consumeDrag = true,
                 )
             }
             val pressInteraction = remember { MutableInteractionSource() }
@@ -315,10 +325,13 @@ fun GlassSheetHeader(
                             backdropAlpha = { glass },
                             shadowAlpha = { glass },
                             edgeLightAlpha = { glass },
+                            glowAlpha = glowAlpha,
                             iconTint = MiuixTheme.colorScheme.onSurface.copy(alpha = leadingTintAlpha),
                             // 和主界面顶栏那颗同一套：按下放大 + 高光、跟手微倾、松手回弹。
                             // 手势由按钮自己消费，按住它拖不会再带着整块面板走
                             draggable = true,
+                            onHeldChange = holdControl,
+                            consumeDrag = true,
                         )
                         Text(
                             title,

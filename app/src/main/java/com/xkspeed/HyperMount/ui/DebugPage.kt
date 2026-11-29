@@ -13,6 +13,7 @@ import com.xkspeed.HyperMount.core.AppLog
 import com.xkspeed.HyperMount.core.LogLevel
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
+import com.xkspeed.HyperMount.ui.components.LiquidSelectHost
 import com.xkspeed.HyperMount.ui.components.LiquidSelectPreference
 import com.xkspeed.HyperMount.ui.components.SectionCard
 import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
@@ -43,6 +44,7 @@ fun DebugPage(
         title = t("开发者选项", "Developer options"),
         onBack = onBack,
         bottomPadding = stableNavigationBarHeight() + 24.dp,
+        overlay = { bd -> LiquidSelectHost(select, bd, bottomInset = stableNavigationBarHeight()) },
     ) {
         item { SmallTitle(t("应用日志", "App log")) }
         item {
