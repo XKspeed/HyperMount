@@ -20,7 +20,25 @@ read_env() {
         OS_NAME=$(getprop ro.miui.ui.version.name)
     fi
     DEVICE=$(getprop ro.product.device 2>/dev/null)
-    MODEL=$(getprop ro.product.model 2>/dev/null)
+    # 机型展示名：小米的 ro.product.model 是 2211133C 这种型号，市场名在 marketname 里
+    MODEL=$(getprop ro.product.marketname 2>/dev/null)
+    [ -z "$MODEL" ] && MODEL=$(getprop ro.product.vendor.marketname 2>/dev/null)
+    [ -z "$MODEL" ] && MODEL=$(getprop ro.product.odm.marketname 2>/dev/null)
+    [ -z "$MODEL" ] && MODEL=$(getprop ro.product.system.marketname 2>/dev/null)
+    [ -z "$MODEL" ] && MODEL=$(getprop ro.product.product.marketname 2>/dev/null)
+    if [ -z "$MODEL" ]; then
+        case "$DEVICE" in
+            fuxi) MODEL="Xiaomi 13" ;;
+            nuwa) MODEL="Xiaomi 13 Pro" ;;
+            ishtar) MODEL="Xiaomi 13 Ultra" ;;
+            houji) MODEL="Xiaomi 14" ;;
+            shennong) MODEL="Xiaomi 14 Pro" ;;
+            aurora) MODEL="Xiaomi 14 Ultra" ;;
+            dada) MODEL="Xiaomi 15" ;;
+            haotian) MODEL="Xiaomi 15 Pro" ;;
+        esac
+    fi
+    [ -z "$MODEL" ] && MODEL=$(getprop ro.product.model 2>/dev/null)
     BUILD=$(getprop ro.build.version.incremental 2>/dev/null)
 }
 _hasbit_w() {

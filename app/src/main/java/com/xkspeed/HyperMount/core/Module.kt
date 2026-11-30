@@ -465,6 +465,26 @@ object Module {
     }
 
     /**
+     * 异步按键探测：命令立刻返回 STARTED，后台进程等键并把结果写进文件。
+     *
+     * 为什么不用 [check]：libsu 的 shell 是全局串行的，`check up` 阻塞 10 秒期间
+     * 新的探测只能排队，用户取消后那一下按键会被旧进程接走，表现为「要按两次」。
+     */
+    suspend fun checkProbe(which: String): String = withContext(Dispatchers.IO) {
+        Root.exec("sh " + Root.q(Root.script("check.sh")) + " probe " + which)
+    }
+
+    /** 取异步探测结果：`WAIT` 还在等键；`OK <设备>` / 错误文案 / `CANCELLED` */
+    suspend fun checkResult(): String = withContext(Dispatchers.IO) {
+        Root.exec("sh " + Root.q(Root.script("check.sh")) + " result")
+    }
+
+    /** 掐掉后台探测进程（取消 / 离开页面） */
+    suspend fun checkCancel(): String = withContext(Dispatchers.IO) {
+        Root.exec("sh " + Root.q(Root.script("check.sh")) + " cancel")
+    }
+
+    /**
      * 校验通过后落盘：写上 VOLUME_CHECK_ASSESS=1 和时间/环境快照
      * 顺手把实测到的设备路径存下来 救砖时就不用再猜
      */

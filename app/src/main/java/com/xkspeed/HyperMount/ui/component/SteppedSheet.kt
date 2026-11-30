@@ -1,19 +1,29 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package com.xkspeed.HyperMount.ui.component
 
+import android.view.WindowManager
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -36,9 +46,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 import com.xkspeed.HyperMount.ui.SheetFeedback
 import com.xkspeed.HyperMount.ui.UiFeedback
 import top.yukonga.miuix.kmp.layout.BottomSheetDefaults
@@ -165,6 +177,23 @@ fun SteppedBottomSheet(
         val dismiss: (() -> Unit)? = LocalDismissState.current
         val pullThreshold = with(density) { PULL_DOWN_TO_DISMISS.toPx() }
 
+        // 弹窗是独立 Dialog window。主 window 在 Manifest 里设了 adjustNothing（底层不避让），
+        // Dialog 会继承它导致弹窗内的 imePadding 拿不到键盘高度。这里把弹窗窗口单独钉成
+        // adjustNothing：窗口尺寸不随键盘变，避让完全交给下面的 imePadding 手动做，
+        // 这样只有弹窗内容会顶上去，页面底层纹丝不动。
+        val view = LocalView.current
+        DisposableEffect(view) {
+            var parent = view.parent
+            while (parent != null) {
+                if (parent is DialogWindowProvider) {
+                    parent.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+                    break
+                }
+                parent = parent.parent
+            }
+            onDispose { }
+        }
+
         /**
          * 一套比例调整逻辑，两个入口共用：
          * - 列表贴顶时的下拉、上滑 → nestedScroll（在列表上拖）
@@ -229,7 +258,12 @@ fun SteppedBottomSheet(
                 // 高度不写死：内容矮就按内容高，内容多才涨到比例上限
                 .heightIn(max = screenHeight * fraction)
                 .onSizeChanged { actualPx = it.height }
-                .navigationBarsPadding(),
+                // 只有弹窗自己避让键盘：键盘高度和导航栏高度取较大值，别叠成两段。
+                // 主 window 已是 adjustNothing，这层 ime  inset 只在弹窗窗口里有意义。
+                .windowInsetsPadding(
+                    WindowInsets.ime.union(WindowInsets.navigationBars)
+                        .only(WindowInsetsSides.Bottom)
+                ),
         ) {
             Column(
                 Modifier

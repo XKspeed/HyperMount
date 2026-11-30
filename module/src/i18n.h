@@ -8,11 +8,10 @@
  *
  * 不支持嵌套、数组、数字、true/false —— 语言文件里也不需要。
  *
- * 语言判定顺序：
- *   1. config/settings.conf 的 UI_LANG：0 跟随系统 / 1 中文 / 2 English
- *      （App 里切语言时写进来）
- *   2. 没有这个键就按系统语言：persist.sys.locale → ro.product.locale
- *      以 zh 开头算中文，其余一律英文
+ * 语言判定：
+ *   没有运行期判定。安装时按系统语言只保留 language/ 里的一份，
+ *   运行期把存在的文件直接读进来（中文表在时仍当兜底）。
+ *   App 里切语言不再影响模块 —— 读不到应用侧的语言，也没必要读。
  *
  * 查不到 key 先回中文表，中文表也没有就原样返回 key —— 保证界面上不会出现空行。
  *
@@ -50,8 +49,6 @@ typedef struct {
 static I18nEntry i18n_tbl[2][I18N_MAX];
 static int i18n_n[2];
 static int i18n_ready = 0;
-/* 当前语言是不是英文，只用于日志 */
-static int i18n_en = 0;
 
 /** 读整个文件，返回 malloc 的串（末尾补 0）；失败返回 NULL。
  *  语言文件是几 KB 的纯文本，一次读完比分块省事。 */
@@ -158,30 +155,6 @@ static I18N_UNUSED void i18n_parse(const char *buf, int slot) {
     }
 }
 
-/** settings.conf 里 UI_LANG 的值：-1 表示没写 */
-static I18N_UNUSED int i18n_read_ui_lang(const char *path) {
-    FILE *f = fopen(path, "r");
-    if (!f) return -1;
-    char line[512];
-    int ret = -1;
-    while (fgets(line, sizeof line, f)) {
-        char *s = line;
-        while (*s == ' ' || *s == '\t') s++;
-        if (*s == '#') continue;
-        if (strncmp(s, "UI_LANG", 7) != 0) continue;
-        s += 7;
-        while (*s == ' ' || *s == '\t') s++;
-        if (*s != '=') continue;
-        s++;
-        while (*s == ' ' || *s == '\t') s++;
-        if (*s == '"') s++;
-        if (*s >= '0' && *s <= '9') ret = *s - '0';
-        break;
-    }
-    fclose(f);
-    return ret;
-}
-
 /** 系统语言是不是中文 */
 static I18N_UNUSED int i18n_system_is_zh(void) {
     char loc[PROP_VALUE_MAX] = {0};
@@ -197,40 +170,32 @@ static I18N_UNUSED int i18n_system_is_zh(void) {
 /**
  * 初始化文案表。moddir 是模块根目录。
  *
- * 中文表总会被加载：当前语言是英文时当兜底，某个 key 漏翻就回中文，
- * 总比界面上蹦出一个 l_xxx 强。
+ * 安装时已经按系统语言删掉了另一份，所以这里不做语言判断：
+ * 目录里有哪个就读哪个。中文表在时仍先装当兜底，某个 key 漏翻就回中文，
+ * 总比界面上蹦出一个 l_xxx 强；只有英文表（中文系统之外的机器）时，
+ * 把英文装进当前槽，兜底槽空着即可。
  */
 static I18N_UNUSED void i18n_init(const char *moddir) {
     if (i18n_ready) return;
     i18n_ready = 1;
 
-    int ui = -1;
-    char p_conf[PATH_MAX], p_zh[PATH_MAX], p_en[PATH_MAX];
-    snprintf(p_conf, sizeof p_conf, "%s/config/settings.conf", moddir);
+    char p_zh[PATH_MAX], p_en[PATH_MAX];
     snprintf(p_zh, sizeof p_zh, "%s/language/zh-cn.json", moddir);
     snprintf(p_en, sizeof p_en, "%s/language/en-us.json", moddir);
-
-    ui = i18n_read_ui_lang(p_conf);
-    int want_en;
-    if (ui == 2) want_en = 1;
-    else if (ui == 1) want_en = 0;
-    else want_en = !i18n_system_is_zh();
-
-    i18n_en = want_en;
 
     char *zh = i18n_slurp(p_zh);
     if (zh) { i18n_parse(zh, 1); free(zh); }
 
-    if (want_en) {
-        char *en = i18n_slurp(p_en);
-        if (en) { i18n_parse(en, 0); free(en); }
-    }
+    char *en = i18n_slurp(p_en);
+    if (en) { i18n_parse(en, 0); free(en); }
 
-    /* 英文文件不存在或为空时退回中文，别让整进程没文案 */
-    if (i18n_n[0] == 0) {
+    if (i18n_n[0] > 0 && i18n_n[1] > 0) {
+        /* 两份都还在：只可能是安装期（还没裁剪），按系统语言选一次 */
+        if (i18n_system_is_zh()) i18n_n[0] = 0;
+    } else if (i18n_n[0] == 0) {
+        /* 只剩中文，或英文表缺失：当前槽直接用中文那份 */
         for (int i = 0; i < i18n_n[1]; i++) i18n_tbl[0][i] = i18n_tbl[1][i];
         i18n_n[0] = i18n_n[1];
-        i18n_en = 0;
     }
 }
 

@@ -420,7 +420,24 @@ case "${1:-}" in
         echo "android_sdk=$(getprop ro.build.version.sdk 2>/dev/null)"
         echo "os_name=$(getprop ro.mi.os.version.name 2>/dev/null || getprop ro.miui.ui.version.name 2>/dev/null)"
         echo "device=$(getprop ro.product.device 2>/dev/null)"
-        echo "model=$(getprop ro.product.model 2>/dev/null)"
+        # 机型展示名优先市场名（小米的 model 是 2211133C 这类型号），没有再用代号兜底
+        _mdl=$(getprop ro.product.marketname 2>/dev/null)
+        [ -z "$_mdl" ] && _mdl=$(getprop ro.product.vendor.marketname 2>/dev/null)
+        [ -z "$_mdl" ] && _mdl=$(getprop ro.product.odm.marketname 2>/dev/null)
+        if [ -z "$_mdl" ]; then
+            case "$(getprop ro.product.device 2>/dev/null)" in
+                fuxi) _mdl="Xiaomi 13" ;;
+                nuwa) _mdl="Xiaomi 13 Pro" ;;
+                ishtar) _mdl="Xiaomi 13 Ultra" ;;
+                houji) _mdl="Xiaomi 14" ;;
+                shennong) _mdl="Xiaomi 14 Pro" ;;
+                aurora) _mdl="Xiaomi 14 Ultra" ;;
+                dada) _mdl="Xiaomi 15" ;;
+                haotian) _mdl="Xiaomi 15 Pro" ;;
+            esac
+        fi
+        [ -z "$_mdl" ] && _mdl=$(getprop ro.product.model 2>/dev/null)
+        echo "model=${_mdl}"
         echo "build=$(getprop ro.build.version.incremental 2>/dev/null)"
         echo "saved_android=${CHECK_ANDROID_VER:-}"
         echo "saved_os=${CHECK_OS_NAME:-}"

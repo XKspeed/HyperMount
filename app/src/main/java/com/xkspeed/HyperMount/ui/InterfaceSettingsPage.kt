@@ -618,10 +618,11 @@ fun InterfaceSettingsPage(
                     SectionCard {
                         ArrowPreference(
                             title = t("音量键校验", "Volume key check"),
-                            summary = if (state.volumeAssessed) {
-                                t("已识别", "Detected")
-                            } else {
-                                t("未校验 · 救砖时音量键可能没反应", "Not verified · volume keys may not respond during rescue")
+                            summary = when {
+                                UiConfigState.needsVolumeRecheck() ->
+                                    t("校验已过时 · 系统版本变了，建议重新校验", "Outdated · system version changed, verify again")
+                                state.volumeAssessed -> t("已校验完成", "Verified")
+                                else -> t("未校验 · 救砖时音量键可能没反应", "Not verified · volume keys may not respond during rescue")
                             },
                             onClick = onOpenVolumeCheck,
                         )

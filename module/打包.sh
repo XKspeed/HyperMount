@@ -265,27 +265,28 @@ else
 fi
 
 # ---------- 原生二进制 ----------
-# 仓库里带着 main/bin/ 下的二进制（arm64），CI 上没有 NDK 也能把包打全。
-# 本机有 NDK 就重编一份覆盖，改完 C 源码不用记得手动编。
-BIN_LOG=$(mktemp 2>/dev/null || echo "/tmp/bin-build.$$")
+# 仓库不放预编译二进制，每次打包都从 module/src/*.c 现编（arm64）。
+# 没有 NDK 直接失败——不允许拿旧二进制冒充本次产物，改了源码就必须重编。
 BIN_TMP=$(mktemp -d) || { echo "错误: 无法创建临时目录"; exit 1; }
-if OUT_DIR="${BIN_TMP}" sh "${MODDIR}/build-bin.sh" > "${BIN_LOG}" 2>&1; then
-    mkdir -p "${MAIN}/bin"
-    cp -f "${BIN_TMP}"/* "${MAIN}/bin/"
-    chmod 755 "${MAIN}"/bin/* 2>/dev/null
-    echo "原生二进制（本次新编）: $(cd "${MAIN}/bin" && ls -l | awk 'NR>1{printf "%s %s字节  ", $9, $5}')"
-else
-    _rc=$?
-    echo "没编成（exit ${_rc}），沿用仓库里的 main/bin"
-    sed -n '$p' "${BIN_LOG}" 2>/dev/null | sed 's/^/  /'
-fi
-rm -rf "${BIN_TMP}" "${BIN_LOG}"
-
-# watchd 没有 sh 兜底：包里没它就别发；actiond / ctl 缺了会回落到各自的全壳脚本
-[ -x "${MAIN}/bin/watchd" ] || {
-    echo "错误: main/bin/watchd 不存在，先在有 NDK 的机器上跑一次 module/build-bin.sh"
+if ! OUT_DIR="${BIN_TMP}" sh "${MODDIR}/build-bin.sh"; then
+    rm -rf "${BIN_TMP}"
+    echo "错误: 原生二进制编译失败，模块包中止。请配置 Android NDK（ANDROID_NDK_HOME）后重试。"
     exit 1
-}
+fi
+mkdir -p "${MAIN}/bin"
+cp -f "${BIN_TMP}"/* "${MAIN}/bin/"
+chmod 755 "${MAIN}"/bin/* 2>/dev/null
+rm -rf "${BIN_TMP}"
+echo "原生二进制（本次新编）: $(cd "${MAIN}/bin" && ls -l | awk 'NR>1{printf "%s %s字节  ", $9, $5}')"
+
+# 四个二进制都是源码编出来的，缺一不可（build-bin.sh 已保证全编出，这里再兜一道）
+# probe 少了的后果是安装时判不了 C 端可用，整个模块会退回 shell 实现
+for _bin in watchd actiond ctl probe; do
+    [ -x "${MAIN}/bin/${_bin}" ] || {
+        echo "错误: main/bin/${_bin} 不存在，编译未完整产出"
+        exit 1
+    }
+done
 
 # ---------- 复制到临时目录，在副本上剥注释 ----------
 PACK=$(mktemp -d) || { echo "错误: 无法创建临时目录"; exit 1; }

@@ -24,11 +24,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -106,13 +102,13 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.state.ToggleableState
@@ -189,14 +185,6 @@ private const val STEP_DONE = 5
  */
 const val ONBOARD_VERSION = 7
 
-/** 音量键单步状态 */
-private sealed interface KeyState {
-    data object Idle : KeyState
-    data object Waiting : KeyState
-    data object Passed : KeyState
-    data object Failed : KeyState
-}
-
 /** 三步环境检查的结果 */
 private data class EnvResult(
     val root: Boolean = false,
@@ -249,7 +237,6 @@ fun OobePage(
     onCancel: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-
     var step by remember { mutableIntStateOf(if (startAtVolume) STEP_VOLUME else STEP_WELCOME) }
     var agreed by remember { mutableStateOf(false) }
 
@@ -270,12 +257,7 @@ fun OobePage(
     var env by remember { mutableStateOf(EnvResult()) }
     var envRetry by remember { mutableIntStateOf(0) }
 
-    // 音量键
-    var upState by remember { mutableStateOf<KeyState>(KeyState.Idle) }
-    var downState by remember { mutableStateOf<KeyState>(KeyState.Idle) }
-    var volHint by remember { mutableStateOf("") }
-    var volRetry by remember { mutableIntStateOf(0) }
-    var volSkip by remember { mutableStateOf(false) }
+    // 音量键：之前校验过就只记一个标记，校验 UI/逻辑全交给 VolumeTest
     var volAlready by remember { mutableStateOf(false) }
 
     // 进权限页就检查一遍 root / 模块：这一页要显示它们的实时状态
@@ -289,75 +271,22 @@ fun OobePage(
             moduleVersion = st?.version.orEmpty(),
             moduleAuthor = st?.moduleAuthor.orEmpty(),
         )
-        // 之前校验过就不用再按一遍 直接当作通过（版本变了强制重验时不认旧结果）
-        if (st?.volumeAssessed == true && !forceVolume) {
-            volAlready = true
-            upState = KeyState.Passed
-            downState = KeyState.Passed
-            volHint = t("之前已经校验过 直接继续就行", "Verified before — you can continue directly")
-        }
+        // 之前校验过就记个标记，让音量页直接显示「校验通过」；版本变了强制重验时不认旧结果
+        volAlready = st?.volumeAssessed == true && !forceVolume
         envChecking = false
     }
 
-    // 进音量页自动开始：先等音量+ 再等音量−
-    LaunchedEffect(step, volRetry) {
-        if (step != STEP_VOLUME) return@LaunchedEffect
-        if (volAlready || volSkip) return@LaunchedEffect
-        // 环境检查可能还没跑完（用户点得快）这里再确认一次 root 别误报
-        val rootNow = env.root || runCatching { Root.available() }.getOrDefault(false)
-        if (!rootNow) {
-            upState = KeyState.Failed
-            downState = KeyState.Failed
-            volHint = t("没有 ROOT 权限 读不到按键设备 先去授权再来", "No ROOT access — key devices can't be read. Grant it first and come back")
-            return@LaunchedEffect
-        }
-
-        // 系统版本对不上：先把模块里的校验标记作废 否则救砖会拿旧设备号
-        if (forceVolume) {
-            runCatching {
-                Module.setConf("VOLUME_CHECK_ASSESS", "0")
-                Module.setConf("VOL_UP_DEV", "")
-                Module.setConf("VOL_DOWN_DEV", "")
-            }
-        }
-
-        upState = KeyState.Waiting
-        downState = KeyState.Idle
-        volHint = t("请按一次【音量 +】", "Press [Volume +] once")
-        val up = runCatching { Module.check("up") }.getOrDefault("").trim()
-        val upLine = up.lineSequence().firstOrNull { it.startsWith("OK") }
-        if (upLine == null) {
-            upState = KeyState.Failed
-            volHint = t("没读到音量 + 确认键没坏 点下面的重试再来一次", "Volume + wasn't read — make sure the key isn't broken, then retry below")
-            return@LaunchedEffect
-        }
-        upState = KeyState.Passed
-        val upDev = upLine.removePrefix("OK").trim()
-
-        downState = KeyState.Waiting
-        volHint = t("请按一次【音量 −】", "Press [Volume −] once")
-        val down = runCatching { Module.check("down") }.getOrDefault("").trim()
-        val downLine = down.lineSequence().firstOrNull { it.startsWith("OK") }
-        if (downLine == null) {
-            downState = KeyState.Failed
-            volHint = t("音量 + 通过了 音量 − 没读到 再试一次", "Volume + passed, but Volume − wasn't read — try again")
-            return@LaunchedEffect
-        }
-        downState = KeyState.Passed
-        val downDev = downLine.removePrefix("OK").trim()
-
-        // 两个都过才写配置 记下实测设备 救砖时不用再猜
-        val save = runCatching { Module.saveVolumeCheck(upDev, downDev) }.getOrDefault("")
-        if (save.contains("OK")) {
-            // 记下这次校验时的系统版本 下次系统升级才会再拉一次
-            UiConfigState.markVolumeChecked(context)
-            volHint = t("校验通过 已写入模块配置", "Check passed — saved to the module config")
-        } else {
-            volHint = t("按键能读到 但写入配置失败 去设置里再校验一次", "Keys are readable, but saving failed — run the check again in Settings")
+    // 系统版本对不上：进音量页先把模块里的校验标记作废 否则救砖会拿旧设备号
+    // （校验本身由 VolumeTest 负责，这里只做作废）
+    LaunchedEffect(step, forceVolume) {
+        if (step != STEP_VOLUME || !forceVolume) return@LaunchedEffect
+        runCatching {
+            Module.setConf("VOLUME_CHECK_ASSESS", "0")
+            Module.setConf("VOL_UP_DEV", "")
+            Module.setConf("VOL_DOWN_DEV", "")
         }
     }
 
-    val volDone = upState is KeyState.Passed && downState is KeyState.Passed
     // 环境这两项缺一不可：没有 ROOT 或不是 XKspeed 的模块 后面所有操作都会失败
     val envReady = env.root && env.moduleOk
 
@@ -408,22 +337,20 @@ fun OobePage(
 
     // 首页光晕要能被字标采样：这层录进 backdrop，字标再用 textureBlur 取
     val backdrop = rememberBlurBackdrop()
-    // 首页锁成反色：系统深色时铺浅色流光，系统浅色时铺深色流光
-    // 点圆钮展开第二页时颜色正好翻回来，转场不用另做一套
-    val homeDark = !isInDarkTheme()
+    // 首页 / 完成页跟随系统主题：系统深色铺深色流光，系统浅色铺浅色流光
+    val homeDark = isInDarkTheme()
     // 图标 / 字标 / 圆钮共用同一份流光染色（关于页 HyperMount 那套）。
-    // 首页底子是反色的，深底选提亮的一组，浅底选压暗的一组。
+    // 深底选提亮的一组，浅底选压暗的一组。
     // 色值实时取 OobeTuning，调参页改完进 OOBE 就是新的；
     // key 用当前三条色的快照，色没变就不重建 BlurColors（否则每帧都重建着色器）
     val nameBlend = remember(homeDark, OobeTuning.colors(homeDark).toList()) {
         brandNameBlend(onDark = homeDark)
     }
 
-    // 深色页 / 浅色页切换：状态栏图标得跟着反色
-    // 首页和完成页都是反色流光：系统深色时反而偏浅，这时状态栏要放深色图标
+    // 状态栏图标跟着页面明暗走：深色页用浅色图标，浅色页用深色图标
+    // 首页 / 完成页跟随系统主题，和其余页口径一致
     val surface = MiuixTheme.colorScheme.surface
-    val darkPage = if (step == STEP_WELCOME || step == STEP_DONE) homeDark
-    else surface.luminance() < 0.5f
+    val darkPage = isInDarkTheme()
     val view = LocalView.current
     DisposableEffect(darkPage, view, step) {
         val window = (view.context as? android.app.Activity)?.window
@@ -512,7 +439,6 @@ fun OobePage(
     fun next() {
         // 环境没过 后面几步都不该放行
         if (step == STEP_PERMISSION && (!envReady || envChecking)) return
-        if (step == STEP_VOLUME && !volDone) volSkip = true
         if (step < ONBOARD_STEPS - 1) step++
     }
 
@@ -530,7 +456,6 @@ fun OobePage(
         } else if (step == STEP_PERMISSION && startCollapse()) {
             // 1 → 0 走圆形收缩，和进场的圆形展开对称
         } else {
-            if (step == STEP_VOLUME && !volDone) volSkip = true
             step--
         }
     }
@@ -539,8 +464,8 @@ fun OobePage(
     BackHandler(enabled = step > 0 || onCancel != null) { goBack() }
 
     val bg by animateColorAsState(
-        // 首页底色要跟反色流光同调：系统浅色时首页是深流光，垫色不能再是浅粉，
-        // 不然背景层淡出/退场的那一下会闪一层粉
+        // 首页底色跟流光同调：系统浅色垫浅粉、深色垫深底，
+        // 免得背景层淡出/退场的那一下闪一层不搭的颜色
         targetValue = if (step == STEP_WELCOME) {
             if (homeDark) Color(0xFF121216) else WelcomePaper
         } else {
@@ -651,16 +576,11 @@ fun OobePage(
                     },
                     onBack = ::goBack,
                 )
-                STEP_VOLUME -> VolumeStep(
-                    up = upState,
-                    down = downState,
-                    hint = volHint,
-                    canRetry = !volAlready,
-                    onRetry = {
-                        volSkip = false
-                        volRetry++
-                    },
+                STEP_VOLUME -> VolumeTest(
                     onBack = ::goBack,
+                    onPassed = { next() },
+                    onSkip = { next() },
+                    alreadyPassed = volAlready,
                 )
                 STEP_DONE -> DoneStep(
                     backdrop = backdrop,
@@ -711,7 +631,8 @@ fun OobePage(
         // 其余页统一用原作后几页那种 50dp 胶囊贴底。
         // 圆形转场刚结束时先淡入，别跟着那一下硬切出来
         AnimatedVisibility(
-            visible = step > STEP_WELCOME && step < STEP_DONE,
+            // 音量页的底部卡片由 VolumeTest 自己画，这里不再叠「继续 / 跳过」胶囊
+            visible = step > STEP_WELCOME && step < STEP_DONE && step != STEP_VOLUME,
             enter = fadeIn(tween(220)),
             exit = fadeOut(tween(160)),
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -748,15 +669,6 @@ fun OobePage(
                     enabled = canNext,
                     onClick = ::next,
                 )
-
-                // 音量页跳过：次要动作给文字入口
-                if (step == STEP_VOLUME && !volDone) {
-                    Spacer(Modifier.height(6.dp))
-                    TextAction(t("跳过校验", "Skip check")) {
-                        volSkip = true
-                        next()
-                    }
-                }
             }
         }
     }
@@ -868,7 +780,7 @@ private fun WelcomeNextButton(
  * 不是全圆胶囊。
  */
 @Composable
-private fun NextPillButton(
+internal fun NextPillButton(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -910,31 +822,13 @@ private fun NextPillButton(
     }
 }
 
-/** 次要动作的文字按钮 */
-@Composable
-private fun TextAction(label: String, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-    ) {
-        Text(
-            label,
-            style = MiuixTheme.textStyles.subtitle,
-            color = MiuixTheme.colorScheme.primary,
-        )
-    }
-}
-
 // ---------------- 第 1 页：欢迎 ----------------
 
 /**
  * 欢迎页的流光底
  *
- * 换成关于页同款 [BgEffectBackground]（AGSL 流光），并**锁成反色**：
- * 系统深色时铺浅色流光、系统浅色时铺深色流光。
- * 点圆钮展开第二页时颜色正好翻回来，转场本身就是一次「反色复原」。
+ * 换成关于页同款 [BgEffectBackground]（AGSL 流光），跟随系统主题：
+ * 系统深色铺深色流光、系统浅色铺浅色流光。
  * 这层要录进 [backdrop]，字标、图标、圆钮才有东西可以采。
  */
 @Composable
@@ -956,7 +850,6 @@ private fun WelcomeBackdrop(backdrop: LayerBackdrop?) {
         dynamicBackground = true,
         modifier = Modifier.fillMaxSize(),
         isFullSize = true,
-        invertTheme = true,
         bgModifier = Modifier.layerBackdrop(backdrop),
         alpha = { 1f },
     ) { }
@@ -1221,7 +1114,7 @@ private fun WelcomeStep(
     backdrop: LayerBackdrop?,
     // 图标 / 字标 / 圆钮共用的流光染色（关于页 HyperMount 同款）
     nameBlend: List<BlendColorEntry>,
-    // 首页底色是深的还是浅的（反色流光的实际亮度）
+    // 首页底色是深的还是浅的（流光的实际亮度）
     onDark: Boolean,
     // 是否播放入场动画（从第二页退回来时不再重播，直接停在终态）
     animateIn: Boolean,
@@ -1486,12 +1379,27 @@ private fun AgreeRow(
  * 内容自己滚，底部留白给外层那颗 50dp 主按钮；协议页多一行勾选，[bottomSpace] 加高。
  */
 @Composable
-private fun StepScaffold(
+internal fun StepScaffold(
     title: String,
     subtitle: String? = null,
     onBack: () -> Unit,
     // 标题上方的大图标（照 ceiler 的 preview_image：70dp，上 10 / 下 8）
     icon: androidx.compose.ui.graphics.painter.Painter? = null,
+    // 音量校验页要用 Canvas 画动态图标，尺寸也翻倍，所以开放自定义图标与尺寸
+    iconSize: Dp = 70.dp,
+    customIcon: (@Composable () -> Unit)? = null,
+    // 图标与标题的间距，音量校验页图标翻倍后要拉大，别压到文案
+    iconTitleSpace: Dp = 8.dp,
+    // 富文本标题（音量校验页把"音量+/−"加粗）；为 null 时用 title
+    annotatedTitle: AnnotatedString? = null,
+    // 音量校验页的状态文案切换要淡入淡出
+    animateTitle: Boolean = false,
+    // 音量校验页要把标题单独钉到屏幕高度的这个比例处（图标仍留在顶部原位）；
+    // null 时标题照其它步骤页那样紧跟图标。
+    titleTopFraction: Float? = null,
+    // 音量校验页还要把图标也钉到屏幕高度的这个比例处（图标中心落在该比例）；
+    // null 时图标照其它步骤页那样跟在状态栏下面。
+    iconTopFraction: Float? = null,
     bottomSpace: Dp = 130.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -1500,7 +1408,57 @@ private fun StepScaffold(
     val backdrop = kyantRememberLayerBackdrop()
     val surface = MiuixTheme.colorScheme.surface
 
-    Box(Modifier.fillMaxSize().background(surface)) {
+    // 标题抽成可复用块：其它步骤页紧跟图标，音量页脱离流钉到屏幕 35% 处
+    val titleBlock: @Composable () -> Unit = {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 72.dp)
+                .padding(horizontal = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            val titleStyle = Modifier
+                .heightIn(min = 42.dp)
+                .wrapContentHeight(align = Alignment.CenterVertically)
+            val titleContent: @Composable (Any) -> Unit = { text ->
+                Text(
+                    text as androidx.compose.ui.text.AnnotatedString,
+                    fontSize = 32.sp,
+                    lineHeight = 40.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    modifier = titleStyle,
+                )
+            }
+            val resolvedTitle: androidx.compose.ui.text.AnnotatedString =
+                annotatedTitle ?: androidx.compose.ui.text.AnnotatedString(title)
+            if (animateTitle) {
+                AnimatedContent(
+                    targetState = resolvedTitle,
+                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },
+                    label = "stepTitle",
+                ) { text -> titleContent(text) }
+            } else {
+                titleContent(resolvedTitle)
+            }
+            if (subtitle != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    subtitle,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(9.dp))
+            }
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(surface)) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -1521,51 +1479,26 @@ private fun StepScaffold(
                     .padding(bottom = bottomSpace),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (icon != null) {
+                if (iconTopFraction == null && (icon != null || customIcon != null)) {
                     Spacer(Modifier.height(10.dp))
-                    Image(
-                        painter = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(70.dp),
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    if (customIcon != null) {
+                        Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+                            customIcon()
+                        }
+                    } else if (icon != null) {
+                        Image(
+                            painter = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(iconSize),
+                        )
+                    }
+                    Spacer(Modifier.height(iconTitleSpace))
                 }
 
-                // 标题区照原版 provision_lyt_title：整块最小 72dp、标题本体最小 42dp，
-                // 标题 32sp / title1、medium、居中、最多 2 行，左右各留 12dp
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 72.dp)
-                        .padding(horizontal = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        title,
-                        fontSize = 32.sp,
-                        lineHeight = 40.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        modifier = Modifier
-                            .heightIn(min = 42.dp)
-                            .wrapContentHeight(align = Alignment.CenterVertically),
-                    )
-
-                    // 副标题：14sp / body2，离标题 6dp、离下面内容 9dp
-                    if (subtitle != null) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            subtitle,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(9.dp))
-                    }
+                // 标题区照原版 provision_lyt_title；音量页把标题挪到屏幕 fraction 处，
+                // 这里就不紧跟图标了（图标仍在顶部原位）
+                if (titleTopFraction == null) {
+                    titleBlock()
                 }
 
                 Spacer(Modifier.height(26.dp))
@@ -1594,6 +1527,36 @@ private fun StepScaffold(
                 draggable = true,
                 adaptiveLuminance = true,
             )
+        }
+
+        // 音量页：图标也脱离内容流，图标中心钉到屏幕高度的 fraction 处
+        if (iconTopFraction != null && (icon != null || customIcon != null)) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = maxHeight * iconTopFraction - iconSize / 2)
+                    .size(iconSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (customIcon != null) {
+                    customIcon()
+                } else if (icon != null) {
+                    Image(painter = icon, contentDescription = null, modifier = Modifier.size(iconSize))
+                }
+            }
+        }
+
+        // 音量页：标题脱离内容流，整块中心钉到屏幕高度的 fraction 处；图标仍在顶部
+        if (titleTopFraction != null) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = maxHeight * titleTopFraction - 36.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+            ) {
+                titleBlock()
+            }
         }
     }
 }
@@ -1885,9 +1848,8 @@ private fun BasicSettingsStep(
                     items = listOf(t("跟随系统", "Follow system"), "简体中文", "English"),
                     selectedIndex = AppLang.pref,
                     onSelectedIndexChange = { idx ->
+                        // 模块文案安装时按系统语言定死，这里只切 App 自己
                         AppLang.setPref(idx, context)
-                        // 模块端（安装提示 / 操作台）也按这个值判断中英文，写不进去也不影响 App
-                        scope.launch { runCatching { Module.setConf("UI_LANG", idx.toString()) } }
                     },
                     state = select,
                 )
@@ -1900,98 +1862,7 @@ private fun BasicSettingsStep(
 }
 
 // ---------------- 第 5 页：音量键校验 ----------------
-
-@Composable
-private fun VolumeStep(
-    up: KeyState,
-    down: KeyState,
-    hint: String,
-    canRetry: Boolean,
-    onRetry: () -> Unit,
-    onBack: () -> Unit,
-) {
-    StepScaffold(
-        title = t("音量键校验", "Volume key check"),
-        subtitle = t("先按一次音量 + 再按一次音量 −", "Press Volume + then Volume −"),
-        icon = painterResource(R.drawable.ic_oobe_volume),
-        onBack = onBack,
-    ) {
-        Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-            KeyRow(t("音量 +", "Volume +"), up)
-            KeyRow(t("音量 −", "Volume −"), down)
-        }
-
-        Spacer(Modifier.height(14.dp))
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 35.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (up is KeyState.Waiting || down is KeyState.Waiting) {
-                PulsingDot()
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(
-                hint.ifBlank { t("准备中…", "Getting ready…") },
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                color = when {
-                    up is KeyState.Failed || down is KeyState.Failed ->
-                        MiuixTheme.colorScheme.error
-                    up is KeyState.Passed && down is KeyState.Passed ->
-                        MiuixTheme.colorScheme.primary
-                    else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-                },
-            )
-        }
-
-        if (canRetry && up !is KeyState.Waiting && down !is KeyState.Waiting) {
-            Spacer(Modifier.height(6.dp))
-            TextAction(t("重新校验", "Check again"), onRetry)
-        }
-    }
-}
-
-@Composable
-private fun KeyRow(label: String, state: KeyState) {
-    BasicComponent(
-        title = label,
-        endActions = {
-            Text(
-                when (state) {
-                    KeyState.Idle -> t("等待", "Waiting")
-                    KeyState.Waiting -> t("请按键…", "Press a key…")
-                    KeyState.Passed -> t("已识别", "Detected")
-                    KeyState.Failed -> t("没读到", "Not read")
-                },
-                fontSize = 14.sp,
-                color = when (state) {
-                    KeyState.Passed -> MiuixTheme.colorScheme.primary
-                    KeyState.Failed -> MiuixTheme.colorScheme.error
-                    else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-                },
-            )
-        },
-    )
-}
-
-/** 等待按键时的小呼吸点 让「正在听」这件事有反馈 */
-@Composable
-private fun PulsingDot() {
-    val transition = rememberInfiniteTransition(label = "pulse")
-    val alpha by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-        label = "pulseAlpha",
-    )
-    Box(
-        Modifier
-            .size(8.dp)
-            .clip(CircleShape)
-            .background(MiuixTheme.colorScheme.primary.copy(alpha = alpha))
-    )
-}
+// 校验页已统一成 VolumeTest.kt（设置页 / OOBE 共用），此处不再单独实现
 
 // ---------------- 第 6 页：设置完毕 ----------------
 

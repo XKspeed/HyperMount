@@ -168,7 +168,8 @@ md_section() {
 if [ -f "${MODPATH}/update.md" ]; then
     CUR_VER=$(prop_val "${MODPATH}/module.prop" version)
     CUR_NUM="${CUR_VER#v}"
-    ui_print "$(printf "$(t inst_changelog)" "${CUR_NUM}")"
+    # 这条格式串以减号开头，不加 -- 会被 printf 当成选项直接报错
+    ui_print "$(printf -- "$(t inst_changelog)" "${CUR_NUM}")"
     case "${CUR_NUM}" in
         *-debug*) SECTION="latest" ;;
         *)        SECTION="${CUR_NUM}" ;;
@@ -201,9 +202,64 @@ if [ -d "${MODPATH}/bin" ]; then
     # 换过二进制就要重新探活：webctl.sh 靠这个标记跳过每次调用的 --version
     rm -f "${MODPATH}/scripts/.work/ctl.ok" "/data/adb/modules/${MODID}/scripts/.work/ctl.ok" 2>/dev/null
 fi
-[ -x "${MODPATH}/bin/watchd" ] || ui_print "$(t inst_no_watchd)"
-[ -x "${MODPATH}/bin/actiond" ] || ui_print "$(t inst_no_actiond)"
-[ -x "${MODPATH}/bin/ctl" ] || ui_print "$(t inst_no_ctl)"
+# ------------------------------------------------------------
+#  引擎二选一：C 端在这台机器上跑得起来，就不留 shell 实现
+#
+#  光看执行位判不出来：架构不符、被 SELinux 拒、文件被解压工具改坏，
+#  三种情况执行位都在，真 exec 却直接失败。所以让 bin/probe（C 写的）
+#  真跑一遍，它只打印两行署名 ×3 遍，输出对得上才算 C 端可用。
+#
+#  覆盖安装时旧目录里的实现不会自己消失，删的时候两边一起删，
+#  否则 C 端就绪了、shell 脚本还躺在设备上占位置。
+# ------------------------------------------------------------
+rm_part() {
+    rm -f "${MODPATH}/$1" 2>/dev/null
+    [ -n "${MODID}" ] && rm -f "/data/adb/modules/${MODID}/$1" 2>/dev/null
+    return 0
+}
+
+C_OK=0
+if [ -x "${MODPATH}/bin/probe" ]; then
+    _probe_out=$("${MODPATH}/bin/probe" 2>/dev/null)
+    _probe_xk=$(printf '%s\n' "${_probe_out}" | grep -c '@XKspeed')
+    _probe_mx=$(printf '%s\n' "${_probe_out}" | grep -c '@maxlutra')
+    if [ "${_probe_xk:-0}" -ge 3 ] && [ "${_probe_mx:-0}" -ge 3 ]; then
+        C_OK=1
+    fi
+fi
+
+if [ "${C_OK}" = "1" ]; then
+    rm_part scripts/check-shell.sh
+    rm_part scripts/webctl-shell.sh
+    rm_part action-shell.sh
+    rm_part service-shell.sh
+    ui_print "$(t inst_engine_c)"
+else
+    rm_part bin/ctl
+    rm_part bin/actiond
+    rm_part bin/watchd
+    ui_print "$(t inst_engine_shell)"
+fi
+rm_part bin/probe
+
+if [ "${C_OK}" = "1" ]; then
+    [ -x "${MODPATH}/bin/watchd" ] || ui_print "$(t inst_no_watchd)"
+    [ -x "${MODPATH}/bin/actiond" ] || ui_print "$(t inst_no_actiond)"
+    [ -x "${MODPATH}/bin/ctl" ] || ui_print "$(t inst_no_ctl)"
+fi
+
+# ------------------------------------------------------------
+#  语言只留一份
+#
+#  App 写的 UI_LANG 在运行期读不到也没必要读：系统语言在装的时候就能定。
+#  这里按系统语言删掉另一份，之后运行期直接读剩下的那份，不再判断。
+# ------------------------------------------------------------
+_loc=$(getprop persist.sys.locale 2>/dev/null)
+[ -z "${_loc}" ] && _loc=$(getprop ro.product.locale 2>/dev/null)
+case "${_loc}" in
+    zh*|"") rm_part language/en-us.json ;;
+    *)      rm_part language/zh-cn.json ;;
+esac
 
 # ------------------------------------------------------------
 #  不重启就地生效（只换脚本，不动界面）
@@ -269,3 +325,16 @@ if [ "${HOTSYNC}" = "1" ]; then
     ui_print "$(t inst_done_ui)"
 fi
 ui_print ""
+
+# 署名不写在脚本里：直接转发 C 端探针的输出（只取头两行）。
+# 脚本被改顶多让它不显示，二进制里的那两行抹不掉；探针的正文在 src/probe.c。
+case "${_loc}" in
+    zh*|"")
+        if [ "${C_OK}" = "1" ]; then
+            printf '%s\n' "${_probe_out}" | head -n 2 | while IFS= read -r _sign; do
+                ui_print "  ${_sign}"
+            done
+            ui_print ""
+        fi
+        ;;
+esac

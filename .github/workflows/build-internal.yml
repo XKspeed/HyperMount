@@ -238,16 +238,22 @@ jobs:
           path: dist/*.apk
           retention-days: 30
 
-      # 原生二进制在仓库里存了一份（module/main/bin/），这一步只是探 NDK：
-      # 有就由 打包.sh 重编覆盖，没有就用仓库里那份，两种情况包都是完整的。
-      - name: Check NDK for native bins
+      # 仓库不放预编译二进制：二进制每次构建都从 module/src/*.c 现编。
+      # setup-ndk 装好工具链并写好 ANDROID_NDK_HOME，打包脚本会据此重编三个 bin。
+      - name: Setup Android NDK
         if: steps.v.outputs.target != '1'
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+          add-to-path: false
+      - name: Verify native bins build from source
+        if: steps.v.outputs.target != '1'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
-          if sh module/build-bin.sh --check; then
-            echo "NDK 可用，本次会重编 watchd / actiond"
-          else
-            echo "::warning::runner 上没有 NDK，用仓库里预编译的 main/bin"
-          fi
+          sh module/build-bin.sh --check
+          echo "NDK 就绪: ${ANDROID_NDK_HOME}"
 
       # 内测也带一份模块包：模块改了不用等正式版 刷 internal 这个就行
       # 版本名带 -debug.<构建号>、versionCode 沿用仓库当前值（模块内测不占代号）
@@ -255,6 +261,8 @@ jobs:
       - name: Build module zip
         id: module
         if: steps.v.outputs.target != '1'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
           # 传基础版本 打包脚本自己加 -debug.<构建号>

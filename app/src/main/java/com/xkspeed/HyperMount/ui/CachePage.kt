@@ -75,7 +75,6 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
-import com.xkspeed.HyperMount.ui.util.stableNavigationBarsPadding
 
 private const val MB = 1024L * 1024L
 
@@ -198,7 +197,8 @@ fun CachePage(onBack: () -> Unit) {
         title = t("缓存", "Cache"),
         onBack = onBack,
         // 底部固定条不吃列表高度：末尾多留一条 滚到底时最后一项停在它上方
-        bottomPadding = stableNavigationBarHeight() + 112.dp,
+        // 删除条对齐引导完成页按钮（距底 38dp）后整体更高，留白跟着加大
+        bottomPadding = stableNavigationBarHeight() + 138.dp,
         // 删除条和底栏一样钉在页面底部 不跟着列表滚
         overlay = {
             Column(
@@ -242,9 +242,9 @@ fun CachePage(onBack: () -> Unit) {
                                 )
                             )
                             .padding(top = 20.dp)
-                            .stableNavigationBarsPadding()
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp),
+                            // 对齐引导完成页按钮：左右 24dp、距物理底 38dp（不加导航栏避让）
+                            .padding(horizontal = 24.dp)
+                            .padding(bottom = 38.dp),
                     ) {
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Box(

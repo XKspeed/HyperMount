@@ -946,9 +946,14 @@ fun App() {
         }
 
         entry<Route.VolumeCheck> {
-            VolumeCheckPage(
+            // 进来先看校验过没有：校验过且系统版本没变 → 直接显示「已校验完成」；
+            // 校验过但版本变了 → 显示「校验已过时」，提示重验
+            val volStale = UiConfigState.needsVolumeRecheck()
+            VolumeTest(
                 onBack = { backStack.removeLastOrNull() },
-                onFinished = { scope.launch { runCatching { refresh() } } },
+                onPassed = { scope.launch { runCatching { refresh() } } },
+                alreadyPassed = uiState.volumeAssessed && !volStale,
+                stale = volStale,
             )
         }
 

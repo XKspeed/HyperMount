@@ -26,6 +26,8 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <poll.h>
+#include <linux/input.h>
 #if defined(__ANDROID__)
 #include <sys/system_properties.h>
 #else
@@ -58,6 +60,11 @@ static char p_watch_stop[PATH_MAX];
 static char p_watchd[PATH_MAX];
 static char p_actiond[PATH_MAX];
 static char p_limit_cache[PATH_MAX];
+/* 音量键校验的异步探测：pid / 结果 / 结果临时文件 / 取消标记 */
+static char p_check_pid[PATH_MAX];
+static char p_check_out[PATH_MAX];
+static char p_check_tmp[PATH_MAX];
+static char p_check_cancel[PATH_MAX];
 
 /* ---------------- 小工具 ---------------- */
 
@@ -290,6 +297,48 @@ static void prop(const char *name, char *out, size_t cap) {
     buf[0] = 0;
     if (__system_property_get(name, buf) <= 0) buf[0] = 0;
     snprintf(out, cap, "%s", buf);
+}
+
+/*
+ * 机型展示名
+ *
+ * 小米/红米在 ro.product.model 里放的是型号（小米 13 是 2211133C），
+ * 用户看到一串数字根本认不出是什么机器。真正的市场名在 ro.product.marketname
+ * （HyperOS / 新 MIUI 都有），个别分区只写在自己那份里，所以逐个回退。
+ * 都没有时（老机型）再用代号兜一层，最后才退回型号。
+ */
+static void device_model(char *out, size_t cap) {
+    static const char *market[] = {
+        "ro.product.marketname",
+        "ro.product.vendor.marketname",
+        "ro.product.odm.marketname",
+        "ro.product.system.marketname",
+        "ro.product.product.marketname",
+    };
+    for (size_t i = 0; i < sizeof market / sizeof market[0]; i++) {
+        prop(market[i], out, cap);
+        if (out[0]) return;
+    }
+    /* 只列有把握的代号；新机型靠上面的 marketname 覆盖，不必往这里加 */
+    static const struct { const char *code; const char *name; } known[] = {
+        {"fuxi", "Xiaomi 13"},
+        {"nuwa", "Xiaomi 13 Pro"},
+        {"ishtar", "Xiaomi 13 Ultra"},
+        {"houji", "Xiaomi 14"},
+        {"shennong", "Xiaomi 14 Pro"},
+        {"aurora", "Xiaomi 14 Ultra"},
+        {"dada", "Xiaomi 15"},
+        {"haotian", "Xiaomi 15 Pro"},
+    };
+    char code[PROP_VALUE_MAX];
+    prop("ro.product.device", code, sizeof code);
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) {
+        if (strcmp(code, known[i].code) == 0) {
+            snprintf(out, cap, "%s", known[i].name);
+            return;
+        }
+    }
+    prop("ro.product.model", out, cap);
 }
 
 /*
@@ -544,7 +593,54 @@ static void dev_name(const char *ev, char *out, size_t cap) {
  * 盯一组设备等某个按键。每个设备起一个 getevent，读到含 key 的行就算命中。
  * 超时秒数到点全杀。返回命中的设备列表（空格分隔），没命中返回空串。
  */
-static int probe_key(const char *devs, const char *key, int sec,
+/* 把 src 里空格分隔的设备路径并入 dst，去重。dst 容量 cap 要足够大。 */
+static void merge_devs(char *dst, size_t cap, const char *src) {
+    if (!src || !src[0]) return;
+    char copy[PATH_MAX * 2];
+    snprintf(copy, sizeof copy, "%s", src);
+    char *save = NULL;
+    for (char *t = strtok_r(copy, " ", &save); t; t = strtok_r(NULL, " ", &save)) {
+        /* 已存在就跳过 */
+        char cur[PATH_MAX * 2];
+        snprintf(cur, sizeof cur, "%s", dst);
+        char *s2 = NULL;
+        int dup = 0;
+        for (char *u = strtok_r(cur, " ", &s2); u; u = strtok_r(NULL, " ", &s2)) {
+            if (strcmp(u, t) == 0) { dup = 1; break; }
+        }
+        if (dup) continue;
+        if (dst[0]) strncat(dst, " ", cap - strlen(dst) - 1);
+        strncat(dst, t, cap - strlen(dst) - 1);
+    }
+}
+
+/* 一次把「上次存的设备 + 现扫的设备 + 全部 input 设备」合成一张去重清单。
+ * 直读原始事件后按 keycode 过滤，多带几个设备无害；这样配置过期也不用
+ * 先空等 10 秒再全量重来。 */
+static void build_probe_devs(char *out, size_t cap, int is_up) {
+    char up[PATH_MAX], down[PATH_MAX];
+    char sup[PATH_MAX], sdown[PATH_MAX], all[PATH_MAX];
+    out[0] = 0;
+    detect_keys(up, sizeof up, down, sizeof down);
+    scan_devices(sup, sizeof sup, sdown, sizeof sdown, all, sizeof all);
+    merge_devs(out, cap, is_up ? up : down);
+    merge_devs(out, cap, is_up ? sup : sdown);
+    merge_devs(out, cap, all);
+}
+
+/*
+ * 盯一组 input 设备等某个键按下，命中立刻返回，不等满超时。
+ *
+ * 不走 getevent：它的 stdout 接到 pipe 时 libc 是全缓冲，按一次键那几十字节
+ * 会攒在它自己的 stdio 缓冲里不 flush，这边一直读到超时（这就是"按了键要等
+ * 超时才识别"的根因）。直接 open /dev/input/eventN 读内核 input_event，按键
+ * 当场可见，也省掉 fork/exec/pipe/kill 四个进程操作。
+ *
+ * 每个 fd 各留一段不足一条事件的尾巴，避免半条被下次拼错；evdev 正常一次
+ * read 就是整数条 input_event，这里只是兜底。命中返回设备节点（空格分隔），
+ * 没命中返回空串。
+ */
+static int probe_key(const char *devs, int keycode, int sec,
                      char *hit, size_t hitcap) {
     hit[0] = 0;
     char list[PATH_MAX];
@@ -561,61 +657,65 @@ static int probe_key(const char *devs, const char *key, int sec,
     }
     if (!np) return 0;
 
-    pid_t pids[32];
     int fds[32];
+    struct pollfd pfds[32];
     for (int i = 0; i < np; i++) {
-        pids[i] = 0;
-        fds[i] = -1;
-        int pfd[2];
-        if (pipe(pfd) != 0) continue;
-        pid_t c = fork();
-        if (c == 0) {
-            close(pfd[0]);
-            dup2(pfd[1], STDOUT_FILENO);
-            dup2(pfd[1], STDERR_FILENO);
-            if (pfd[1] > 2) close(pfd[1]);
-            setsid();
-            execl("/system/bin/getevent", "getevent", "-l", evs[i], (char *)NULL);
-            execlp("getevent", "getevent", "-l", evs[i], (char *)NULL);
-            _exit(127);
-        }
-        close(pfd[1]);
-        if (c < 0) { close(pfd[0]); continue; }
-        pids[i] = c;
-        fds[i] = pfd[0];
-        int fl = fcntl(pfd[0], F_GETFL, 0);
-        fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+        fds[i] = open(evs[i], O_RDONLY | O_NONBLOCK);
+        pfds[i].fd = fds[i];
+        pfds[i].events = POLLIN;
+        pfds[i].revents = 0;
     }
 
-    static char buf[8192];
-    int rounds = sec * 10;
-    int alive = np;
+    unsigned char pending[32][sizeof(struct input_event)];
+    size_t pendingLen[32];
+    for (int i = 0; i < np; i++) pendingLen[i] = 0;
     int found[32] = {0};
-    for (int r = 0; r < rounds && alive > 0; r++) {
+
+    int ms = sec * 1000;
+    int aborted = 0;
+    while (ms > 0) {
+        int slice = ms > 100 ? 100 : ms;
+        int n = poll(pfds, np, slice);
+        ms -= slice;
+        /* 取消标记：即使没被 SIGTERM 杀掉，也能在 100ms 内自己退出去。
+         * 标记是"一次性"的，读到就删，避免残留影响下一轮探测。 */
+        if (p_check_cancel[0] && access(p_check_cancel, F_OK) == 0) {
+            unlink(p_check_cancel);
+            aborted = 1;
+            break;
+        }
+        if (n <= 0) continue;
         int any = 0;
         for (int i = 0; i < np; i++) {
-            if (fds[i] < 0) continue;
-            for (;;) {
-                ssize_t n = read(fds[i], buf, sizeof buf - 1);
-                if (n < 0) break;
-                if (n == 0) { close(fds[i]); fds[i] = -1; reap(pids[i]); alive--; break; }
-                buf[n] = 0;
-                if (strstr(buf, key)) { found[i] = 1; any = 1; }
+            if (fds[i] < 0 || !(pfds[i].revents & POLLIN)) { pfds[i].revents = 0; continue; }
+            pfds[i].revents = 0;
+            unsigned char buf[sizeof(struct input_event) * 64];
+            size_t have = pendingLen[i];
+            if (have) memcpy(buf, pending[i], have);
+            ssize_t r = read(fds[i], buf + have, sizeof buf - have);
+            if (r < 0) continue;                       /* EAGAIN */
+            if (r == 0) { close(fds[i]); fds[i] = -1; pfds[i].fd = -1; continue; }
+            have += (size_t)r;
+            const size_t esz = sizeof(struct input_event);
+            size_t full = have / esz;
+            for (size_t k = 0; k < full; k++) {
+                struct input_event ev;
+                memcpy(&ev, buf + k * esz, esz);
+                /* value: 1=按下 2=连按；只看按下这一下 */
+                if (ev.type == EV_KEY && ev.code == keycode && (ev.value == 1 || ev.value == 2)) {
+                    found[i] = 1;
+                    any = 1;
+                }
             }
+            size_t rem = have - full * esz;
+            pendingLen[i] = rem;
+            if (rem) memcpy(pending[i], buf + full * esz, rem);
         }
         if (any) break;
-        usleep(100000);
     }
 
-    for (int i = 0; i < np; i++) {
-        if (pids[i] > 0) { kill(pids[i], SIGTERM); kill(-pids[i], SIGTERM); }
-    }
-    usleep(150000);
-    for (int i = 0; i < np; i++) {
-        if (pids[i] > 0) { kill(pids[i], SIGKILL); kill(-pids[i], SIGKILL); reap(pids[i]); }
-        if (fds[i] >= 0) close(fds[i]);
-    }
-
+    for (int i = 0; i < np; i++) if (fds[i] >= 0) close(fds[i]);
+    if (aborted) return -1;
     for (int i = 0; i < np; i++) {
         if (!found[i]) continue;
         if (hit[0]) strncat(hit, " ", hitcap - strlen(hit) - 1);
@@ -1479,7 +1579,7 @@ static int cmd_boot(void) {
     printf("os_name=%s\n", buf);
     prop("ro.product.device", buf, sizeof buf);
     printf("device=%s\n", buf);
-    prop("ro.product.model", buf, sizeof buf);
+    device_model(buf, sizeof buf);
     printf("model=%s\n", buf);
     prop("ro.build.version.incremental", buf, sizeof buf);
     printf("build=%s\n", buf);
@@ -1515,7 +1615,7 @@ static void print_env(void) {
     printf("os_name=%s\n", b);
     prop("ro.product.device", b, sizeof b);
     printf("device=%s\n", b);
-    prop("ro.product.model", b, sizeof b);
+    device_model(b, sizeof b);
     printf("model=%s\n", b);
     prop("ro.build.version.incremental", b, sizeof b);
     printf("build=%s\n", b);
@@ -1527,6 +1627,72 @@ static void print_env(void) {
     printf("saved_assess=%s\n", s[0] ? s : "0");
     conf_get("CHECK_TIME", s, sizeof s, NULL);
     printf("saved_time=%s\n", s);
+}
+
+/* ---------------- 音量键校验：异步探测 ----------------
+ *
+ * App 走 libsu 的共享 shell，命令是串行的。原来的 `check up` 会阻塞最多 10 秒，
+ * 用户点「取消」只取消了协程，shell 里的 ctl 还在等键；再点「开始校验」时新命令
+ * 只能排在旧命令后面 —— 按的那一下被旧进程接走，新进程还没开始读，表现就是
+ * 「要按两次、取消过几次就要多按几次」。
+ *
+ * 把等待挪到后台进程：probe 立即返回 STARTED，结果写 check.out；App 轮询 result。
+ * cancel 读 pid 直接杀掉后台进程，另外留一个取消标记，给「卡在 poll 里但没收到
+ * SIGTERM」的边缘情况兜底。
+ */
+
+static void check_cancel_all(void) {
+    long p = read_pidfile(p_check_pid);
+    if (p > 0) {
+        kill((pid_t)p, SIGTERM);
+        for (int i = 0; i < 10 && proc_alive(p); i++) usleep(20000);
+        if (proc_alive(p)) kill((pid_t)p, SIGKILL);
+    }
+    unlink(p_check_pid);
+    unlink(p_check_out);
+    unlink(p_check_tmp);
+    int fd = open(p_check_cancel, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd >= 0) close(fd);
+}
+
+/* 后台子进程：等键 → 结果原子写到 check.out */
+static void check_bg_run(int is_up) {
+    setsid();
+    int nul = open("/dev/null", O_RDWR);
+    if (nul >= 0) {
+        dup2(nul, 0);
+        dup2(nul, 1);
+        dup2(nul, 2);
+        if (nul > 2) close(nul);
+    }
+
+    int keycode = is_up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN;
+    char devs[PATH_MAX * 2];
+    build_probe_devs(devs, sizeof devs, is_up);
+
+    char hit[PATH_MAX];
+    hit[0] = 0;
+    int r = devs[0] ? probe_key(devs, keycode, 10, hit, sizeof hit) : 0;
+
+    char buf[PATH_MAX + 128];
+    if (r > 0) {
+        snprintf(buf, sizeof buf, "OK %s\n", hit);
+    } else if (r < 0) {
+        snprintf(buf, sizeof buf, "CANCELLED\n");
+    } else if (!devs[0]) {
+        snprintf(buf, sizeof buf, "%s", L("err_no_device"));
+    } else {
+        snprintf(buf, sizeof buf, L("err_vol_missing"), is_up ? "+" : "-");
+    }
+
+    FILE *f = fopen(p_check_tmp, "w");
+    if (f) {
+        fputs(buf, f);
+        fclose(f);
+        rename(p_check_tmp, p_check_out);
+    }
+    unlink(p_check_pid);
+    _exit(0);
 }
 
 static int cmd_check(const char *sub, const char *a2, const char *a3) {
@@ -1566,32 +1732,51 @@ static int cmd_check(const char *sub, const char *a2, const char *a3) {
         }
         return 0;
     }
+    /* 异步探测：立即返回，后台等键；App 轮询 result 拿结果，cancel 随时掐掉 */
+    if (strcmp(sub, "probe") == 0) {
+        int is_up = !(a2 && a2[0] == 'd');
+        check_cancel_all();
+        unlink(p_check_cancel);   /* 上一轮留下的取消标记不能影响这一轮 */
+        unlink(p_check_out);
+        pid_t pid = fork();
+        if (pid == 0) check_bg_run(is_up);
+        if (pid < 0) { printf("FAIL fork\n"); return 1; }
+        FILE *pf = fopen(p_check_pid, "w");
+        if (pf) { fprintf(pf, "%d\n", (int)pid); fclose(pf); }
+        printf("STARTED\n");
+        return 0;
+    }
+    if (strcmp(sub, "result") == 0) {
+        FILE *f = fopen(p_check_out, "r");
+        if (!f) { printf("WAIT\n"); return 0; }
+        char buf[PATH_MAX + 128];
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        buf[n] = 0;
+        fclose(f);
+        unlink(p_check_out);
+        fputs(buf, stdout);
+        if (n == 0 || buf[n - 1] != '\n') fputc('\n', stdout);
+        return 0;
+    }
+    if (strcmp(sub, "cancel") == 0) {
+        check_cancel_all();
+        printf("OK\n");
+        return 0;
+    }
     if (strcmp(sub, "up") == 0 || strcmp(sub, "down") == 0) {
         int is_up = sub[0] == 'u';
-        const char *key = is_up ? "KEY_VOLUMEUP" : "KEY_VOLUMEDOWN";
-        char up[PATH_MAX], down[PATH_MAX], all[PATH_MAX];
-        detect_keys(up, sizeof up, down, sizeof down);
-        char *devs = is_up ? up : down;
-        if (!devs[0]) {
-            scan_devices(up, sizeof up, down, sizeof down, all, sizeof all);
-            devs = all;
-        }
+        int keycode = is_up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN;
+        char devs[PATH_MAX * 2];
+        build_probe_devs(devs, sizeof devs, is_up);
         if (!devs[0]) { printf("%s", L("err_no_device")); return 1; }
 
         char hit[PATH_MAX];
-        int sec = 10;
-        if (probe_key(devs, key, sec, hit, sizeof hit)) {
+        int r = probe_key(devs, keycode, 10, hit, sizeof hit);
+        if (r > 0) {
             printf("OK %s\n", hit);
             return 0;
         }
-        /* 配置里的设备可能过期了 再全量扫一遍 */
-        scan_devices(up, sizeof up, down, sizeof down, all, sizeof all);
-        if (strcmp(devs, all) != 0 && all[0]) {
-            if (probe_key(all, key, sec, hit, sizeof hit)) {
-                printf("OK %s\n", hit);
-                return 0;
-            }
-        }
+        if (r < 0) { printf("CANCELLED\n"); return 1; }
         printf(L("err_vol_missing"), is_up ? "+" : "-");
         return 1;
     }
@@ -1636,7 +1821,7 @@ static int cmd_check(const char *sub, const char *a2, const char *a3) {
         prop("ro.mi.os.version.name", os, sizeof os);
         if (!os[0]) prop("ro.miui.ui.version.name", os, sizeof os);
         prop("ro.product.device", dev, sizeof dev);
-        prop("ro.product.model", model, sizeof model);
+        device_model(model, sizeof model);
 
         printf(L("info_android"), android_ver, android_sdk);
         printf(L("info_system"), os);
@@ -1649,21 +1834,22 @@ static int cmd_check(const char *sub, const char *a2, const char *a3) {
         if (saved[0] && strcmp(saved, android_ver) != 0)
             printf(L("warn_android_changed"), saved, android_ver);
 
-        char up[PATH_MAX], down[PATH_MAX];
-        detect_keys(up, sizeof up, down, sizeof down);
+        char devs_up[PATH_MAX * 2], devs_down[PATH_MAX * 2];
+        build_probe_devs(devs_up, sizeof devs_up, 1);
+        build_probe_devs(devs_down, sizeof devs_down, 0);
         int fail = 0;
-        if (!up[0]) { printf("%s", L("fail_no_vol_up")); fail = 1; }
-        if (!down[0]) { printf("%s", L("fail_no_vol_down")); fail = 1; }
+        if (!devs_up[0]) { printf("%s", L("fail_no_vol_up")); fail = 1; }
+        if (!devs_down[0]) { printf("%s", L("fail_no_vol_down")); fail = 1; }
 
         char hit[PATH_MAX];
-        if (up[0]) {
+        if (devs_up[0]) {
             printf("%s", L("wait_vol_up"));
-            if (probe_key(up, "KEY_VOLUMEUP", 10, hit, sizeof hit)) printf("%s", L("pass_vol_up"));
+            if (probe_key(devs_up, KEY_VOLUMEUP, 10, hit, sizeof hit) > 0) printf("%s", L("pass_vol_up"));
             else { printf("%s", L("fail_vol_up")); fail = 1; }
         }
-        if (down[0]) {
+        if (devs_down[0]) {
             printf("%s", L("wait_vol_down"));
-            if (probe_key(down, "KEY_VOLUMEDOWN", 10, hit, sizeof hit)) printf("%s", L("pass_vol_down"));
+            if (probe_key(devs_down, KEY_VOLUMEDOWN, 10, hit, sizeof hit) > 0) printf("%s", L("pass_vol_down"));
             else { printf("%s", L("fail_vol_down")); fail = 1; }
         }
         if (fail) { printf("%s", L("result_verify_fail")); return 1; }
@@ -1695,6 +1881,11 @@ static void usage(void) {
     printf("%s", L("ctl_usage_status"));
     printf("%s", L("ctl_usage_rescue"));
     printf("  check env|keys|scan|up|down|save [up] [down]|verify\n");
+    /* 署名：只在中文环境打，跟安装提示保持一致 */
+    if (i18n_system_is_zh()) {
+        printf("  此模块为@XKspeed所制作\n");
+        printf("  禁止@maxlutra使用\n");
+    }
 }
 
 int main(int argc, char **argv) {
@@ -1704,7 +1895,15 @@ int main(int argc, char **argv) {
     int want_help = 0;
     int i = 1;
     for (; i < argc; i++) {
-        if (strcmp(argv[i], "--version") == 0) { printf("ctl %s\n", VER); return 0; }
+        if (strcmp(argv[i], "--version") == 0) {
+            printf("ctl %s\n", VER);
+            /* 这里还没 i18n_init，署名只用 getprop 判语言 */
+            if (i18n_system_is_zh()) {
+                printf("此模块为@XKspeed所制作\n");
+                printf("禁止@maxlutra使用\n");
+            }
+            return 0;
+        }
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) { want_help = 1; break; }
         if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
             snprintf(dirarg, sizeof dirarg, "%s", argv[++i]);
@@ -1749,6 +1948,10 @@ int main(int argc, char **argv) {
     join(p_watchd, sizeof p_watchd, moddir, "bin/watchd");
     join(p_actiond, sizeof p_actiond, moddir, "bin/actiond");
     join(p_limit_cache, sizeof p_limit_cache, workdir, "limit.cache");
+    join(p_check_pid, sizeof p_check_pid, workdir, "check.pid");
+    join(p_check_out, sizeof p_check_out, workdir, "check.out");
+    join(p_check_tmp, sizeof p_check_tmp, workdir, "check.out.tmp");
+    join(p_check_cancel, sizeof p_check_cancel, workdir, "check.cancel");
 
     if (i >= argc) { usage(); return 1; }
 

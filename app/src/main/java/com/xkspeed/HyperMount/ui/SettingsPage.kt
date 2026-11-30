@@ -153,13 +153,9 @@ fun SettingsPage(
                             ),
                             selectedIndex = AppLang.pref,
                             onSelectedIndexChange = { idx ->
+                                // 只管 App 自己。模块文案在安装时按系统语言定死，
+                                // 之后不再跟随 App —— 读应用侧语言本来也读不到
                                 AppLang.setPref(idx, context)
-                                // 模块端（安装提示 / 操作台 / module.prop 描述）也按这个值判断中英文：
-                                // 0 跟随系统 1 简体中文 2 English。没 root 写不进去，
-                                // 模块会退回系统语言，不影响 App 自己
-                                scope.launch {
-                                    runCatching { Module.setConf("UI_LANG", idx.toString()) }
-                                }
                             },
                             state = select,
                         )

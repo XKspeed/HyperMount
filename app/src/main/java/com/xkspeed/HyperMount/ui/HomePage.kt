@@ -133,6 +133,8 @@ fun HomePage(
     var showStartConfirm by remember { mutableStateOf(false) }
     // 音量键没校验过：开测前先拦一道 救砖时按不动就白测了
     var showVolumeGate by remember { mutableStateOf(false) }
+    // 拦下来是因为「校验过时」（系统版本变了）还是「从没校验」
+    var volumeGateStale by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     val backdrop = rememberBlurBackdrop()
@@ -266,8 +268,16 @@ fun HomePage(
                                 Locate.request(LocateTarget.LOG_DIR)
                             }
                         }
+                        // 系统版本变了：上次校验记下的设备号可能全变了，必须重验
+                        UiConfigState.needsVolumeRecheck() -> {
+                            volumeGateStale = true
+                            showVolumeGate = true
+                        }
                         // 音量键没校验过就先拦下来 救砖全靠它 按不动等于白测
-                        !state.volumeAssessed -> showVolumeGate = true
+                        !state.volumeAssessed -> {
+                            volumeGateStale = false
+                            showVolumeGate = true
+                        }
                         else -> showStartConfirm = true
                     }
                 },
@@ -420,7 +430,11 @@ fun HomePage(
                             if (state.model.isNotBlank()) InfoRow(t("机型", "Model"), state.model)
                             InfoRow(
                                 t("音量键", "Volume keys"),
-                                if (state.volumeAssessed) t("已识别", "Detected") else t("未校验", "Not verified"),
+                                when {
+                                    UiConfigState.needsVolumeRecheck() -> t("校验已过时", "Outdated")
+                                    state.volumeAssessed -> t("已校验完成", "Verified")
+                                    else -> t("未校验", "Not verified")
+                                },
                             )
                         }
                     }
@@ -431,7 +445,11 @@ fun HomePage(
     if (showVolumeGate) {
         WindowDialog(
             show = true,
-            title = t("未完成音量键校验", "Volume key check not done"),
+            title = if (volumeGateStale) t("音量键校验已过时", "Volume key check outdated")
+            else t("未完成音量键校验", "Volume key check not done"),
+            summary = if (volumeGateStale)
+                t("系统版本已变化，请重新校验音量键", "System version changed — verify the volume keys again")
+            else null,
             maxWidth = 560.dp,
             onDismissRequest = { showVolumeGate = false },
         ) {

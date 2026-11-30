@@ -225,6 +225,9 @@
   "inst_no_watchd": "WARN bin/watchd missing, the rescue daemon will be unavailable",
   "inst_no_actiond": "WARN bin/actiond missing, rescue falls back to shell",
   "inst_no_ctl": "WARN bin/ctl missing, control commands fall back to shell",
+  "inst_engine_c": "  Engine ready, shell fallback removed",
+  "inst_engine_shell": "  Native engine unavailable, shell fallback kept",
+  "inst_failed": "Install script failed, reflash or use another module manager",
   "inst_done": "Install complete!",
   "inst_done_live": "  Scripts and config took effect in place, no reboot needed",
   "inst_done_ui": "  SystemUI still uses the mounted APK, reboot only to swap it"
