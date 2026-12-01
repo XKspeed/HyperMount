@@ -1,14 +1,14 @@
 {
-  "versionCode": 34,
+  "versionCode": 35,
   "versionName": "1.5.1-debug",
-  "buildTime": 1795876001353,
-  "buildId": "36",
+  "buildTime": 1796134670268,
+  "buildId": "38",
   "url": "https://github.com/XKspeed/HyperMount/releases/download/internal/HyperMount-internal.apk",
-  "changelog": "新增模块文案跟随语言切换\n新增引导页权限与基础设置\n新增组件手动回滚\n新增界面与组件快照\n新增开发者选项\n改进应用UI\n崩溃后自动恢复组件\n组件页只接受组件安装包\n降低守护运行时的后台耗电\n统一更新包与发布资产命名",
+  "changelog": "新增每次重启记录崩溃日志\n新增模块文案跟随语言切换\n新增引导页权限与基础设置\n新增组件手动回滚\n新增界面与组件快照\n新增开发者选项\n新增音量键校验过时拦截\n修复取消校验后需重复按音量键\n修复小米机型显示为型号代号\n改进应用UI\n崩溃后自动恢复组件\n组件页只接受组件安装包\n降低守护运行时的后台耗电\n统一更新包与发布资产命名\n移除语言设置与模块的联动\n移除无用图片资源",
   "moduleVersionCode": 18,
-  "moduleVersionName": "1.6.1-debug.36",
+  "moduleVersionName": "1.6.1-debug.38",
   "moduleUrl": "https://github.com/XKspeed/HyperMount/releases/download/internal/SystemUI_mount-internal.zip",
-  "moduleChangelog": "新增模块中英文切换\n修复升级后模块文案变成字段名\n优化模块卡片时间格式\n减少常驻守护的资源占用",
-  "sha256": "4cbb201d5e6d0f8f29bf7e9a83b210f90886e8c9df8bb1c6a7f87880cb9eb33e",
-  "moduleSha256": "4ee6b82804810026c21aa625969f5cd3ba3371341a04ebb9376042289ed3df19"
+  "moduleChangelog": "新增每次重启记录崩溃日志\n锁定模块语言为安装时系统语言\n新增模块署名提示\n修复音量键校验读不到按键\n修复升级后模块文案变成字段名\n修复取消校验后需重复按音量键\n修复小米机型显示为型号代号\n统一日志抓取避免重复记录\n优化模块卡片时间格式\n减少常驻守护的资源占用\n自动判断实现方式并应用",
+  "sha256": "a1e20e8840143105cf55ea53a1b9d3aaab9d1a503f32e51aac42af147e0ddf10",
+  "moduleSha256": "b05006f83b8fcdd862823e222b50ab6401ee583094f02a36f0643f6fa88707f9"
 }
