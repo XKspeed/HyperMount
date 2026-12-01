@@ -75,6 +75,12 @@ static int WINDOW = 30;
 static int COUNT = 3;
 static int TICK = 5;
 
+/* 每次界面重启抓一份崩溃日志：只在守护里做，没守护就没人监听重启 */
+static int RESTART_LOG = 0;
+static int LOG_MODE = 0;
+static char LOG_DIR[PATH_MAX] = "";
+static char p_logd[PATH_MAX];
+
 static time_t since = 0;
 static time_t stamps[STAMP_MAX];
 static int nstamps = 0;
@@ -316,6 +322,23 @@ static void fire(int n) {
     action_pid = p;
 }
 
+/* ---------------- 每次重启抓崩溃日志 ---------------- */
+
+/**
+ * 界面重启一次 → 让 logd dump 一份。
+ *
+ * 模块里只允许 logd 一个进程开 logcat，这里不再自己起：
+ * 交给它统一抓，拿不到锁（比如救砖正在抓）它自己会跳过，不会重复。
+ */
+static void dump_crash_log(void) {
+    if (!RESTART_LOG || LOG_MODE == 0 || LOG_DIR[0] == 0) return;
+    pid_t p = fork();
+    if (p != 0) return; /* fork 失败也照常走，别为了日志把守护拖停 */
+    char *argv[] = {p_logd, "--dir", moddir, "--dump", NULL};
+    execv(p_logd, argv);
+    _exit(127);
+}
+
 static void on_restart(time_t ts) {
     /* 同一秒内可能连着来 IN_DELETE_SELF 和 IN_IGNORED，只算一次 */
     if (ts == last_event_ts) return;
@@ -325,13 +348,20 @@ static void on_restart(time_t ts) {
     watched = -1;
 
     if (skip_self_restart(ts)) {
+        // 模块自己换界面那次 actiond 不参与，日志照样记一份
+        dump_crash_log();
         logmsg(L("wd_self_restart"));
         return;
     }
     count_push(ts);
     write_state(nstamps);
     logmsg(L("wd_restart_n"), i18n_num(nstamps), i18n_num(WINDOW));
-    if (nstamps >= COUNT) fire(nstamps);
+    if (nstamps >= COUNT) {
+        // 马上 fire 由 actiond 抓日志，这里不再 dump，免得同一次崩溃两份
+        fire(nstamps);
+    } else {
+        dump_crash_log();
+    }
 }
 
 /* 对账：pidfd 拿不到（老内核）时全靠它；拿得到也留着兜底，代价是 4 秒扫一次 */
@@ -510,6 +540,26 @@ static void resolve_dirs(const char *opt, const char *argv0) {
     join(p_selfmark, sizeof p_selfmark, cfgdir, ".self_restart");
     join(p_shell, sizeof p_shell, moddir, "action-shell.sh");
     join(p_actiond, sizeof p_actiond, moddir, "bin/actiond");
+    join(p_logd, sizeof p_logd, moddir, "bin/logd");
+}
+
+/* 取 key= 后面的值：去首尾空白和成对引号。settings.conf 里字符串是带引号的 */
+static int conf_val(const char *line, const char *key, char *dst, size_t n) {
+    size_t kl = strlen(key);
+    if (strncmp(line, key, kl) != 0 || line[kl] != '=') return 0;
+    const char *v = line + kl + 1;
+    while (*v == ' ' || *v == '\t') v++;
+    size_t m = strlen(v);
+    while (m > 0 && (v[m - 1] == '\n' || v[m - 1] == '\r' ||
+                     v[m - 1] == ' ' || v[m - 1] == '\t')) m--;
+    if (m >= 2 && ((v[0] == '"' && v[m - 1] == '"') || (v[0] == '\'' && v[m - 1] == '\''))) {
+        v++;
+        m -= 2;
+    }
+    if (m >= n) m = n - 1;
+    memcpy(dst, v, m);
+    dst[m] = 0;
+    return 1;
 }
 
 static void load_config(void) {
@@ -523,9 +573,13 @@ static void load_config(void) {
         while (*p == ' ' || *p == '\t') p++;
         if (*p == '#' || *p == '\n' || !*p) continue;
         int v = 0;
+        char sv[PATH_MAX];
         if (sscanf(p, "WATCH_WINDOW=%d", &v) == 1) WINDOW = v;
         else if (sscanf(p, "WATCH_COUNT=%d", &v) == 1) COUNT = v;
         else if (sscanf(p, "WATCH_GUARD_TICK=%d", &v) == 1) TICK = v;
+        else if (sscanf(p, "RESTART_LOG=%d", &v) == 1) RESTART_LOG = v != 0;
+        else if (sscanf(p, "LOG_MODE=%d", &v) == 1) LOG_MODE = v;
+        else if (conf_val(p, "LOG_DIR", sv, sizeof sv)) snprintf(LOG_DIR, sizeof LOG_DIR, "%s", sv);
     }
     fclose(f);
 

@@ -238,6 +238,7 @@ else
     rm_part bin/ctl
     rm_part bin/actiond
     rm_part bin/watchd
+    rm_part bin/logd
     ui_print "$(t inst_engine_shell)"
 fi
 rm_part bin/probe
@@ -246,6 +247,7 @@ if [ "${C_OK}" = "1" ]; then
     [ -x "${MODPATH}/bin/watchd" ] || ui_print "$(t inst_no_watchd)"
     [ -x "${MODPATH}/bin/actiond" ] || ui_print "$(t inst_no_actiond)"
     [ -x "${MODPATH}/bin/ctl" ] || ui_print "$(t inst_no_ctl)"
+    [ -x "${MODPATH}/bin/logd" ] || ui_print "$(t inst_no_logd)"
 fi
 
 # ------------------------------------------------------------

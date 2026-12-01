@@ -22,12 +22,19 @@ done
 sleep 5
 mkdir -p "${LOG_DIR}" 2>/dev/null
 chmod 755 "${LOG_DIR}" 2>/dev/null
-find "${LOG_DIR}" -maxdepth 1 -name "*.log" -type f -mtime "+${LOG_RETENTION_DAYS:-1}" -delete 2>/dev/null
-logcat -c -b crash 2>/dev/null
 set_desc boot_logging
-LOG_FILE="${LOG_DIR}/$(get_time).log"
-timeout "${LOG_TIMEOUT:-60}" logcat -b crash >> "${LOG_FILE}" 2>&1
-[ -s "${LOG_FILE}" ] || rm -f "${LOG_FILE}" 2>/dev/null
+
+# 抓取交给 logd：清空缓冲、抓够时长、清旧日志、删空文件都在它里面做，
+# 模块里只它一个进程开 logcat。logd 不在时退回原来的实现。
+if [ -x "${MODDIR}/bin/logd" ]; then
+    "${MODDIR}/bin/logd" --dir "${MODDIR}" --capture "${LOG_TIMEOUT:-60}"
+else
+    find "${LOG_DIR}" -maxdepth 1 -name "*.log" -type f -mtime "+${LOG_RETENTION_DAYS:-1}" -delete 2>/dev/null
+    logcat -c -b crash 2>/dev/null
+    LOG_FILE="${LOG_DIR}/$(get_time).log"
+    timeout "${LOG_TIMEOUT:-60}" logcat -b crash >> "${LOG_FILE}" 2>&1
+    [ -s "${LOG_FILE}" ] || rm -f "${LOG_FILE}"
+fi 2>/dev/null
 # 开机自启的守护这会儿可能已经在跑了 别把模块卡片写成「日志已停止」
 _wp=$(cat "${MODDIR}/scripts/.work/watch.pid" 2>/dev/null)
 if [ -n "${_wp}" ] && kill -0 "${_wp}" 2>/dev/null; then

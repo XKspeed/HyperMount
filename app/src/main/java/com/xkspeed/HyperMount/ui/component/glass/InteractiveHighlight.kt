@@ -9,6 +9,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -24,6 +26,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+
+/** 长按判定阈值：与系统 ViewConfiguration 的长按时间接近 */
+private const val LONG_PRESS_MS = 400L
 
 class InteractiveHighlight(
     private val animationScope: CoroutineScope,
@@ -50,11 +55,18 @@ class InteractiveHighlight(
     private val consumeDrag: Boolean = false,
     /** 按住 / 松开的回调：面板标题行借此临时关掉 header 的 draggable */
     private val onHeldChange: (Boolean) -> Unit = {},
+    /**
+     * 长按（按住超过 [LONG_PRESS_MS] 且没拖动）回调。触发后这次手势不再算点按。
+     * 标题行左上角那颗「＋」用它进多选。
+     */
+    private val onLongPress: (() -> Unit)? = null,
 ) {
     private val press = Animatable(0f, 0.001f)
     private val location = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
     private var start = Offset.Zero
     private var dragDistance = 0f
+    private var longPressFired = false
+    private var longPressJob: Job? = null
 
     // LiquidTopBarButton 需要在绘制期读取按压进度（layerBlock 缩放）与按压位移（向手指偏移）
     val pressProgress: Float get() = press.value
@@ -160,32 +172,51 @@ half4 main(float2 coord) {
             onDragStart = { down ->
                 start = down.position
                 dragDistance = 0f
+                longPressFired = false
                 onHeldChange(true)
                 animationScope.launch {
                     launch { press.animateTo(1f, spring(0.5f, 300f, 0.001f)) }
                     launch { location.snapTo(start) }
                 }
+                // 按住不动超时就认成长按；带 onLongPress 才起这条计时（其它按钮零开销）
+                if (onLongPress != null) {
+                    longPressJob?.cancel()
+                    longPressJob = animationScope.launch {
+                        delay(LONG_PRESS_MS)
+                        if (dragDistance < viewConfiguration.touchSlop) {
+                            longPressFired = true
+                            onLongPress()
+                        }
+                    }
+                }
             },
             onDragEnd = {
+                longPressJob?.cancel()
                 onHeldChange(false)
                 animationScope.launch {
                     launch { press.animateTo(0f, spring(0.5f, 300f, 0.001f)) }
                     launch { location.animateTo(start, spring(0.5f, 300f, Offset.VisibilityThreshold)) }
                 }
-                if (dragDistance < viewConfiguration.touchSlop) {
+                // 长按触发过就别再当点按（否则长按进多选后立刻又退出）
+                if (!longPressFired && dragDistance < viewConfiguration.touchSlop) {
                     if (onTapAt != null) onTapAt.invoke(start) else onTap()
                 }
+                longPressFired = false
             },
             onDragCancel = {
+                longPressJob?.cancel()
                 onHeldChange(false)
                 animationScope.launch {
                     press.animateTo(0f, spring(0.5f, 300f, 0.001f))
                     location.animateTo(start, spring(0.5f, 300f, Offset.VisibilityThreshold))
                 }
+                longPressFired = false
             }
         ) { change, _ ->
             dragDistance += change.positionChange().getDistance()
             animationScope.launch { location.snapTo(change.position) }
+            // 一旦拖动超过 slop，长按就不成立了，撤销计时
+            if (dragDistance >= viewConfiguration.touchSlop) longPressJob?.cancel()
             // Main pass 子先于父：这里吃掉位移，父级 header draggable 的
             // awaitTouchSlopOrCancellation 看到 isConsumed 就放弃这次手势
             if (consumeDrag) change.consume()

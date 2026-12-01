@@ -59,6 +59,7 @@ static char p_watch_limit[PATH_MAX];
 static char p_watch_stop[PATH_MAX];
 static char p_watchd[PATH_MAX];
 static char p_actiond[PATH_MAX];
+static char p_logd[PATH_MAX];
 static char p_limit_cache[PATH_MAX];
 /* 音量键校验的异步探测：pid / 结果 / 结果临时文件 / 取消标记 */
 static char p_check_pid[PATH_MAX];
@@ -1460,26 +1461,35 @@ static void cmd_log_run(void) {
 
     mkdirs(logdir);
     chmod(logdir, 0755);
-
-    conf_get("LOG_RETENTION_DAYS", v, sizeof v, "1");
-    purge_old_logs(logdir, atoi(v));
-
-    char *clearcmd[] = {"logcat", "-c", "-b", "crash", NULL};
-    run_quiet(clearcmd);
-
     set_desc(L("boot_logging"), NULL);
 
-    char when[128], file[PATH_MAX];
-    get_time_str(when, sizeof when);
-    snprintf(file, sizeof file, "%s/%s.log", logdir, when);
+    /* 唯一抓取入口：清空、抓 N 秒、清旧日志、删空文件全在 logd 里做 */
+    char *argv[] = {p_logd, "--dir", moddir, "--capture", NULL};
+    pid_t lc = fork();
+    if (lc == 0) {
+        execv(p_logd, argv);
 
-    conf_get("LOG_TIMEOUT", v, sizeof v, "60");
-    int sec = atoi(v);
-    if (sec <= 0) sec = 60;
-    capture_logcat(file, sec);
+        /* logd 不在（旧模块 / 执行位丢失）：退回原来的实现 */
+        conf_get("LOG_RETENTION_DAYS", v, sizeof v, "1");
+        purge_old_logs(logdir, atoi(v));
 
-    struct stat st;
-    if (stat(file, &st) != 0 || st.st_size == 0) unlink(file);
+        char *clearcmd[] = {"logcat", "-c", "-b", "crash", NULL};
+        run_quiet(clearcmd);
+
+        char when[128], file[PATH_MAX];
+        get_time_str(when, sizeof when);
+        snprintf(file, sizeof file, "%s/%s.log", logdir, when);
+
+        conf_get("LOG_TIMEOUT", v, sizeof v, "60");
+        int sec = atoi(v);
+        if (sec <= 0) sec = 60;
+        capture_logcat(file, sec);
+
+        struct stat st;
+        if (stat(file, &st) != 0 || st.st_size == 0) unlink(file);
+        _exit(0);
+    }
+    if (lc > 0) waitpid(lc, NULL, 0);
 
     /* 开机自启的守护这会儿可能已经在跑了，别把卡片写成「日志已停止」 */
     long wp = read_pidfile(p_watch_pid);
@@ -1947,6 +1957,7 @@ int main(int argc, char **argv) {
     join(p_watch_stop, sizeof p_watch_stop, workdir, "watch.stop");
     join(p_watchd, sizeof p_watchd, moddir, "bin/watchd");
     join(p_actiond, sizeof p_actiond, moddir, "bin/actiond");
+    join(p_logd, sizeof p_logd, moddir, "bin/logd");
     join(p_limit_cache, sizeof p_limit_cache, workdir, "limit.cache");
     join(p_check_pid, sizeof p_check_pid, workdir, "check.pid");
     join(p_check_out, sizeof p_check_out, workdir, "check.out");

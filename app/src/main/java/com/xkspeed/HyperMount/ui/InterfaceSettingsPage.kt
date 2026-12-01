@@ -171,6 +171,8 @@ fun InterfaceSettingsPage(
     // 开机行为：和运行模式一起放在「运行」卡里，写下去要等回读 先改本地值
     var bootLog by remember(state.bootLog) { mutableStateOf(state.bootLog) }
     var bootWatch by remember(state.bootWatch) { mutableStateOf(state.bootWatch) }
+    // 守护运行期间每次界面重启抓一份崩溃日志（只在守护跑的时候有监听方）
+    var restartLog by remember(state.restartLog) { mutableStateOf(state.restartLog) }
     // 开机自启守护的前提：模式到「日志 + 救砖」且选了日志目录
     // 用乐观值算，切模式的那一下这一行就跟着出现/收起，不用等回读
     val bootWatchReady = modeIndex >= 2 && state.logDir.isNotBlank()
@@ -386,7 +388,7 @@ fun InterfaceSettingsPage(
                             enabled = !busy,
                             onCheckedChange = { toggleWatch(it) },
                             title = t("全局守护", "Global daemon"),
-                            // 正下方就是滑条：底部内缩收一半，别把滑条推得太远
+                            // 下面紧跟「每次重启记录日志」：底部内缩收一半 两行靠在一起
                             insideMargin = PaddingValues(
                                 start = 16.dp,
                                 top = 14.dp,
@@ -394,6 +396,29 @@ fun InterfaceSettingsPage(
                                 bottom = 8.dp,
                             ),
                         )
+
+                        // 守护跑着才展开：它管的是每次重启抓不抓日志，守护不在就没人执行
+                        // 展开/收起跟上面的开关同步做高度动画，和下面时长滑条一个节奏
+                        AnimatedVisibility(
+                            visible = status.running,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            SwitchPreference(
+                                checked = restartLog,
+                                onCheckedChange = {
+                                    restartLog = it
+                                    onSetConf("RESTART_LOG", if (it) "1" else "0")
+                                },
+                                title = t("每次SystemUI重启都记录日志", "Log on every SystemUI restart"),
+                                insideMargin = PaddingValues(
+                                    start = 16.dp,
+                                    top = 8.dp,
+                                    end = 16.dp,
+                                    bottom = 8.dp,
+                                ),
+                            )
+                        }
 
                         // 时长：1h 到 6h 连续可拖，最右留一截是无限制；2/4/6h 会被吸过去
                         // 当前值只在拖动胶囊上出现，上面不再重复一行

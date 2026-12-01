@@ -9,9 +9,19 @@ import androidx.core.content.FileProvider
 import com.xkspeed.HyperMount.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import net.sf.sevenzipjbinding.IOutCreateArchive7z
+import net.sf.sevenzipjbinding.IOutCreateCallback
+import net.sf.sevenzipjbinding.IOutItem7z
+import net.sf.sevenzipjbinding.ISequentialInStream
+import net.sf.sevenzipjbinding.SevenZip
+import net.sf.sevenzipjbinding.impl.InputStreamSequentialInStream
+import net.sf.sevenzipjbinding.impl.OutItemFactory
+import net.sf.sevenzipjbinding.impl.RandomAccessFileOutStream
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -19,8 +29,8 @@ import java.util.Locale
 /**
  * 一份界面 / 组件快照
  *
- * 文件本身放在下载目录（用户看得见、能直接拷走），这里只记元数据。
- * 卸载 App 后文件还在，只是列表里看不到了 —— 比藏进私有目录更不容易丢。
+ * 文件本体放在 App 私有目录 snapshots/，不随外部清理、存储权限变化而丢失；
+ * 这里只记元数据。要拷走就走分享 / 7z 导出，用户照样拿得到。
  */
 data class Snapshot(
     val id: String,
@@ -61,8 +71,15 @@ object Snapshots {
     const val KIND_SYSTEMUI = "systemui"
     const val KIND_PLUGIN = "plugin"
 
-    /** 默认落在下载文件夹 用户自己也能看到、能拷走 */
-    const val DIR = "/storage/emulated/0/Download/HyperMount快照"
+    /** 老版本放快照的下载目录，升级时把里面的文件一次性搬进私有目录 */
+    private const val LEGACY_DIR = "/storage/emulated/0/Download/HyperMount快照"
+
+    /** 快照本体落在 App 私有目录：外部清不到、不用存储权限，从根上解决"时不时就丢" */
+    private fun dir(context: Context): File = File(context.filesDir, "snapshots").apply { mkdirs() }
+
+    /** 设为救砖的快照另存的加固副本目录：私有、稳定，删快照本体不会连救砖一起废掉 */
+    private fun rescueCopyDir(context: Context): File =
+        File(context.filesDir, "snapshots_rescue").apply { mkdirs() }
 
     private const val META = "snapshots.json"
 
@@ -72,22 +89,66 @@ object Snapshots {
 
     private fun metaFile(context: Context) = File(context.filesDir, META)
 
-    suspend fun load(context: Context) = withContext(Dispatchers.IO) {
-        // 有「所有文件访问」就直接列目录；没给权限才退回 root 列一次
-        val present = if (storageOk()) {
-            File(DIR).listFiles()
-                ?.filter { it.isFile }
-                ?.map { it.absolutePath }
-                ?.toSet()
-                .orEmpty()
-        } else {
-            Root.exec("ls -1 ${Root.q(DIR)} 2>/dev/null")
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.endsWith(":") }
-                .map { "$DIR/$it" }
-                .toSet()
+    /**
+     * 一次性把老版本下载目录里的快照搬进私有目录。
+     *
+     * 逐个校验复制后的大小，成功才删源文件并改写元数据里的 path；
+     * 任一步失败就保留原件，下次 load 再试，绝不在没搬成功时先删。
+     */
+    private fun migrateLegacy(context: Context) = runCatching {
+        val uid = android.os.Process.myUid()
+        val names = Root.exec("ls -1 ${Root.q(LEGACY_DIR)} 2>/dev/null")
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.endsWith(".apk", ignoreCase = true) }
+            .toList()
+        if (names.isEmpty()) return@runCatching
+        val target = dir(context)
+        val moved = mutableMapOf<String, String>()
+        names.forEach { name ->
+            val src = "$LEGACY_DIR/$name"
+            val dst = File(target, name).absolutePath
+            val srcSize = Root.exec("stat -c%s ${Root.q(src)} 2>/dev/null").trim().toLongOrNull() ?: 0L
+            if (srcSize <= 0L) return@forEach
+            val dstSize = Root.exec("stat -c%s ${Root.q(dst)} 2>/dev/null").trim().toLongOrNull() ?: 0L
+            if (dstSize != srcSize) {
+                val out = Root.exec(
+                    "cp -f ${Root.q(src)} ${Root.q(dst)} 2>&1; " +
+                        "chown $uid:$uid ${Root.q(dst)} && chmod 600 ${Root.q(dst)} 2>/dev/null; " +
+                        "stat -c%s ${Root.q(dst)} 2>/dev/null",
+                )
+                val copied = out.lineSequence().map { it.trim() }
+                    .lastOrNull { it.toLongOrNull() != null }?.toLongOrNull() ?: 0L
+                if (copied != srcSize) return@forEach
+            }
+            moved[src] = dst
+            Root.exec("rm -f ${Root.q(src)}")
         }
+        if (moved.isEmpty()) return@runCatching
+        val f = metaFile(context)
+        if (!f.isFile) return@runCatching
+        val arr = JSONArray(f.readText())
+        var changed = false
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val np = moved[o.optString("path")]
+            if (np != null) {
+                o.put("path", np)
+                changed = true
+            }
+        }
+        if (changed) f.writeText(arr.toString())
+    }.getOrNull()
+
+    suspend fun load(context: Context) = withContext(Dispatchers.IO) {
+        // 老快照先搬进私有目录（含元数据 path 重写）
+        migrateLegacy(context)
+        // 私有目录 App 自己就能读，不再绕存储权限 / root
+        val present = dir(context).listFiles()
+            ?.filter { it.isFile }
+            ?.map { it.absolutePath }
+            ?.toSet()
+            .orEmpty()
 
         items = runCatching {
             val f = metaFile(context)
@@ -162,11 +223,14 @@ object Snapshots {
             .trim()
             .ifBlank { System.currentTimeMillis().toString() }
         val fileName = "$prefix-$safeVer-$ts.apk"
-        val dst = "$DIR/$fileName"
+        val dst = File(dir(context), fileName).absolutePath
 
-        Root.exec("mkdir -p ${Root.q(DIR)}")
+        // 目标在 App 私有目录，dir() 已建好；root 复制过来后文件属主是 root，
+        // 改回 App 的 uid 并给读写权限，否则从私有目录再读/再复制会失败
+        val uid = android.os.Process.myUid()
         val out = Root.exec(
             "cp -f ${Root.q(src)} ${Root.q(dst)} 2>&1; " +
+                "chown $uid:$uid ${Root.q(dst)} && chmod 600 ${Root.q(dst)} 2>/dev/null; " +
                 "stat -c%s ${Root.q(dst)} 2>/dev/null",
         )
         val size = out.lineSequence()
@@ -200,12 +264,12 @@ object Snapshots {
         if (name.isBlank()) return@withContext t("名字不能为空", "Name can't be empty")
 
         var candidate = name
-        var dst = "$DIR/$candidate.apk"
+        var dst = File(dir(context), "$candidate.apk").absolutePath
         var n = 2
         // 文件可能被用户删掉 用 root 探一下再决定要不要加序号
         while (dst != snap.path && exists(dst)) {
             candidate = "$name ($n)"
-            dst = "$DIR/$candidate.apk"
+            dst = File(dir(context), "$candidate.apk").absolutePath
             n++
         }
         Root.exec("mv -f ${Root.q(snap.path)} ${Root.q(dst)} 2>&1")
@@ -225,22 +289,62 @@ object Snapshots {
     }
 
     /**
+     * 把快照另存一份到私有加固目录，返回副本路径。
+     *
+     * 界面 / 组件各留一份（文件名带 kind 前缀），同种只保留最新的一份，不累积。
+     * 救砖只认这份副本：先把 tmp 写满再替换，中途失败不弄没上一份好副本。
+     */
+    /**
+     * 公开入口：主页「救砖组件」选择器也走同一套加固副本，
+     * 避免它直接把 componentRescue 指向可能被删的快照本体。
+     */
+    fun rescueCopyPath(context: Context, snap: Snapshot): String? = pinCopy(context, snap)
+
+    private fun pinCopy(context: Context, snap: Snapshot): String? = runCatching {
+        val dir = rescueCopyDir(context)
+        val prefix = if (snap.kind == KIND_PLUGIN) "plugin-" else "systemui-"
+        val name = prefix + File(snap.path).name
+        val dst = File(dir, name)
+        val tmp = File(dir, "$name.part")
+        tmp.delete()
+        File(snap.path).inputStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        if (tmp.length() <= 0L) {
+            tmp.delete()
+            return@runCatching null
+        }
+        // 清掉同种旧副本（含可能残留的 .part），再让新副本就位
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith(prefix) && f.absolutePath != dst.absolutePath) f.delete()
+        }
+        if (dst.exists()) dst.delete()
+        if (!tmp.renameTo(dst)) {
+            tmp.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+            tmp.delete()
+        }
+        if (dst.isFile && dst.length() > 0L) dst.absolutePath else null
+    }.getOrNull()
+
+    /**
      * 设为救砖包
      *
-     * 界面：复制到模块根 MiuiSystemUI.apk（模块守护和 action.sh 只认这个名字）
-     * 组件：只记路径，崩溃时脚本优先装它；同时把自动恢复打开
+     * 先把快照在私有目录留一份加固副本，界面 / 组件都从副本走：
+     * 快照本体被删、被清、被改名都不影响救砖。
+     * 界面：副本复制到模块根 MiuiSystemUI.apk（模块守护和 action.sh 只认这个名字）
+     * 组件：只记副本路径，崩溃时脚本优先装它；同时把自动恢复打开
      */
     suspend fun setAsRescue(context: Context, snap: Snapshot): String? = withContext(Dispatchers.IO) {
         if (!exists(snap.path)) return@withContext t("文件已不在原位置", "The file is no longer there")
+        val pin = pinCopy(context, snap)
+            ?: return@withContext t("加固副本失败", "Failed to save the rescue copy")
         if (snap.kind == KIND_PLUGIN) {
-            LogConfig.componentRescue = snap.path
+            LogConfig.componentRescue = pin
             LogConfig.autoReplace = true
             LogConfig.save(context)
             null
         } else {
-            val out = Module.prepare(snap.path)
+            val out = Module.prepare(pin)
             if (out.lineSequence().any { it.trim() == "OK" }) {
-                AppLog.i("快照", "已设为界面救砖 ${snap.path}")
+                AppLog.i("快照", "已设为界面救砖 $pin")
                 // 界面页要重新读一次模块根的救援文件大小
                 ConfigBus.bump()
                 null
@@ -292,6 +396,175 @@ object Snapshots {
         null
     }
 
+    // ------------------------------------------------------------------
+    //  批量操作：多选底栏用，传进来的顺序就是用户打勾的先后
+    // ------------------------------------------------------------------
+
+    /**
+     * 批量重命名：统一新名 + 序号，按勾选顺序编号（base-1、base-2…）。
+     * @param ordered 已按勾选顺序排好
+     * @return null 成功；否则一句能直接显示的原因
+     */
+    suspend fun renameMany(context: Context, ordered: List<Snapshot>, baseRaw: String): String? =
+        withContext(Dispatchers.IO) {
+            val base = baseRaw.trim().replace('/', '_').replace('\\', '_').trim()
+            if (base.isBlank()) return@withContext t("名字不能为空", "Name can't be empty")
+            if (ordered.isEmpty()) return@withContext null
+
+            var failed: String? = null
+            ordered.forEachIndexed { i, snap ->
+                val err = rename(context, snap, "$base-${i + 1}")
+                if (err != null && failed == null) failed = err
+            }
+            failed
+        }
+
+    /** 批量删除：逐个删，汇总第一个失败原因 */
+    suspend fun removeMany(context: Context, snaps: List<Snapshot>): String? = withContext(Dispatchers.IO) {
+        var failed: String? = null
+        snaps.forEach { snap ->
+            val err = remove(context, snap)
+            if (err != null && failed == null) failed = err
+        }
+        failed
+    }
+
+    /**
+     * 批量导出：把选中的 apk 打成一个 .7z，返回包文件交给调用方分享。
+     *
+     * 7-Zip JBinding 的 native 库在 Android 上由它自己 System.loadLibrary 加载
+     * （见 SevenZip.loadNativeLibraries 对 "The Android Project" 的分支），无需手动 init。
+     * 每份快照按传入顺序以原名进包；读不到原文件（用户删了/换了存储）就跳过并计数。
+     *
+     * [isCancelled] 在复制阶段与 JBinding 压缩回调里都被检查：返回 true 立即真中断，
+     * 删掉半成品包并返回 [PackResult.cancelled]。分享不在这里做，由调用方决定前台直弹
+     * 还是后台完成后用底部提示点开（见 [shareArchive]）。
+     */
+    suspend fun pack7z(
+        context: Context,
+        ordered: List<Snapshot>,
+        isCancelled: () -> Boolean = { false },
+    ): PackResult = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "share").apply { mkdirs() }
+        // 没所有文件权限时，JNI 这份 FileInputStream 读不到 Download，得先 root 拷进私有缓存
+        val tmpDir = File(dir, "pack").apply { mkdirs() }
+
+        // 先按存在性 / 大小粗筛，再逐个用 FileInputStream 真开一次才算数：
+        // File.isFile、root stat 在文件已删 / 换存储等场景会误判，之前就是失效路径
+        // 混进 JBinding，createArchive 整体抛 ENOENT 导致整包失败。
+        // 这里打不开的当场剔除并计数，只把真能读的交给 JBinding。
+        val usable = ordered.filter { exists(it.path) && sizeOf(it.path) > 0L }
+        var skipped = ordered.size - usable.size
+        val sources = mutableListOf<File>()
+        for (snap in usable) {
+            // 取消检查（复制阶段）
+            if (isCancelled()) return@withContext PackResult(cancelled = true)
+            val candidate = if (storageOk()) {
+                File(snap.path)
+            } else {
+                val out = File(tmpDir, File(snap.path).name)
+                out.delete()
+                Root.exec(
+                    "cp -f ${Root.q(snap.path)} ${Root.q(out.absolutePath)} && " +
+                        "chmod 666 ${Root.q(out.absolutePath)} 2>/dev/null",
+                )
+                out
+            }
+            val readable = runCatching { FileInputStream(candidate).use { it.read() >= 0 } }
+                .getOrDefault(false)
+            if (readable && candidate.length() > 0L) sources += candidate else skipped++
+        }
+        if (sources.isEmpty()) {
+            return@withContext PackResult(error = t("选中的快照文件都不在原位置", "None of the selected files are in place"))
+        }
+
+        val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
+        val archive = File(dir, "HyperMount快照-$ts.7z")
+        archive.delete()
+
+        val out = RandomAccessFile(archive, "rw")
+        val outStream = RandomAccessFileOutStream(out)
+        // 压缩过程中的取消：JBinding 的 setCompleted/setStream 回调在 native 里被调，
+        // 抛出去的异常由下面的 catch 接住。用一个专用异常跟真正的打包失败区分开。
+        val cancelled = object : RuntimeException("cancelled") {}
+        try {
+            // Android 上 JBinding 自己 System.loadLibrary 加载 native，失败就当组件不可用
+            val lib = runCatching { SevenZip.openOutArchive7z() }
+                .getOrElse { return@withContext PackResult(error = t("7z 组件不可用", "7z component unavailable")) }
+            lib.setLevel(SnapshotConfig.level)
+            lib.createArchive(outStream, sources.size, object : IOutCreateCallback<IOutItem7z> {
+                override fun setOperationResult(operationResultOk: Boolean) {}
+                override fun setTotal(total: Long) {}
+                override fun setCompleted(complete: Long) {
+                    if (isCancelled()) throw cancelled
+                }
+
+                override fun getItemInformation(index: Int, factory: OutItemFactory<IOutItem7z>): IOutItem7z {
+                    val item = factory.createOutItem()
+                    val src = sources[index]
+                    item.setPropertyPath(src.name)
+                    item.setDataSize(src.length())
+                    return item
+                }
+
+                override fun getStream(index: Int): ISequentialInStream {
+                    if (isCancelled()) throw cancelled
+                    return InputStreamSequentialInStream(FileInputStream(sources[index]))
+                }
+            })
+        } catch (e: Throwable) {
+            // 取消：回调抛的专用异常、外部 cancelRequested、或 job 被 cancel 的 CancellationException
+            if (e === cancelled || isCancelled() || e is kotlinx.coroutines.CancellationException) {
+                archive.delete()
+                return@withContext PackResult(cancelled = true)
+            }
+            AppLog.e("快照", "7z 打包失败：${e.message}")
+            archive.delete()
+            return@withContext PackResult(error = t("打包 7z 失败", "Failed to build the 7z archive"))
+        } finally {
+            runCatching { outStream.close() }
+            tmpDir.deleteRecursively()
+        }
+
+        if (!archive.isFile || archive.length() <= 0L) {
+            archive.delete()
+            return@withContext PackResult(error = t("打包 7z 失败", "Failed to build the 7z archive"))
+        }
+        // 打包成功：把包交回调用方，由它决定直弹分享还是后台完成后提示
+        return@withContext PackResult(archive = archive, skipped = skipped)
+    }
+
+    /**
+     * 把一个打好的 .7z 交给系统分享。前台导出直接调；后台导出在提示的 action 里调。
+     *
+     * @return null 成功；否则一句能直接显示的原因
+     */
+    fun shareArchive(context: Context, archive: File): String? = runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            archive,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/x-7z-compressed"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TITLE, archive.name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(send, t("导出快照", "Export snapshots"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        null
+    }.getOrElse {
+        archive.delete()
+        t("没有能接收 7z 的应用", "No app can receive the 7z file")
+    }
+
+    /** 文件大小：没存储权限时 File.length() 读不到，退回 root */
+    private fun sizeOf(path: String): Long =
+        if (storageOk()) File(path).length()
+        else Root.exec("stat -c%s ${Root.q(path)} 2>/dev/null").trim().toLongOrNull() ?: 0L
     /** 有「所有文件访问」就不用再为一条存在性判断开一次 root */
     fun storageOk(): Boolean = runCatching {
         android.os.Environment.isExternalStorageManager()
@@ -300,4 +573,51 @@ object Snapshots {
     private fun exists(path: String): Boolean =
         if (storageOk()) File(path).isFile
         else Root.exec("[ -f ${Root.q(path)} ] && echo 1 || echo 0").trim() == "1"
+}
+
+/**
+ * 一次 7z 导出的结果
+ *
+ * [archive] 非空 = 打包成功（交调用方分享）；[cancelled] = 用户中途取消；
+ * [error] 非空 = 失败原因；[skipped] = 被剔除的失效快照数。
+ */
+data class PackResult(
+    val archive: File? = null,
+    val skipped: Int = 0,
+    val cancelled: Boolean = false,
+    val error: String? = null,
+)
+
+/**
+ * 快照导出包（7z）的压缩等级
+ *
+ * 1 = 最快压缩，9 = 极限压缩（最慢、体积最小）。
+ * 同类 APK 固实压缩收益大，默认 1。设置页那根滑块直接改这里。
+ */
+object SnapshotConfig {
+    const val MIN_LEVEL = 1
+    const val MAX_LEVEL = 9
+    const val DEFAULT_LEVEL = 1
+
+    var level by mutableStateOf(DEFAULT_LEVEL)
+        private set
+
+    private const val PREFS = "snapshot_config"
+    private const val KEY_LEVEL = "zip_level"
+
+    fun load(context: Context) {
+        level = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_LEVEL, DEFAULT_LEVEL)
+            .coerceIn(MIN_LEVEL, MAX_LEVEL)
+    }
+
+    /** 拖动中实时改内存值；落盘单独调 [save]，跟 ConfigPage 的滑块一个节奏 */
+    fun updateLevel(value: Int) {
+        level = value.coerceIn(MIN_LEVEL, MAX_LEVEL)
+    }
+
+    fun save(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_LEVEL, level).apply()
+    }
 }

@@ -104,6 +104,8 @@ data class ModuleState(
     // 开机行为：开机记录 60 秒崩溃日志 / 开机自动开始常驻守护
     val bootLog: Boolean = true,
     val bootWatch: Boolean = false,
+    // 守护运行期间每次 SystemUI 重启都抓一份崩溃日志
+    val restartLog: Boolean = false,
     val protectCount: String = "0",
     val logDir: String = "",
 ) {
@@ -128,6 +130,7 @@ data class ModuleState(
         "WATCH_COUNT" -> copy(watchCount = value)
         "BOOT_LOG" -> copy(bootLog = value != "0")
         "BOOT_WATCH" -> copy(bootWatch = value != "0")
+        "RESTART_LOG" -> copy(restartLog = value != "0")
         "LOG_DIR" -> copy(logDir = value)
         "TARGET_APK_PATH" -> copy(targetPath = value)
         // 下面两个不是 settings.conf 里的键 是对应写操作的占位 用于写前先把界面改掉
@@ -149,6 +152,7 @@ data class ModuleState(
         "WATCH_COUNT" -> watchCount
         "BOOT_LOG" -> if (bootLog) "1" else "0"
         "BOOT_WATCH" -> if (bootWatch) "1" else "0"
+        "RESTART_LOG" -> if (restartLog) "1" else "0"
         "LOG_DIR" -> logDir
         "TARGET_APK_PATH" -> targetPath
         "RESCUE_OFF" -> if (rescueOff) "1" else "0"
@@ -243,6 +247,7 @@ object Module {
             // 老配置里没有这两项：与模块端 service.sh 的缺省保持一致
             bootLog = c["BOOT_LOG"].orEmpty().ifBlank { "1" } != "0",
             bootWatch = c["BOOT_WATCH"].orEmpty().ifBlank { "0" } != "0",
+            restartLog = c["RESTART_LOG"].orEmpty().ifBlank { "0" } != "0",
             protectCount = c["PROTECT_COUNT"].orEmpty().ifBlank { "0" },
             logDir = logDir,
         )

@@ -129,6 +129,8 @@ fun SteppedBottomSheet(
     hideHandle: Boolean = false,
     headerDragEnabled: Boolean = true,
     scrollResetKey: Any? = null,
+    /** 贴面板底边、浮在内容之上的操作栏（如快照多选栏）。不传则不占空间 */
+    bottomBar: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
@@ -278,6 +280,10 @@ fun SteppedBottomSheet(
                     Spacer(Modifier.height(gap))
                 }
                 content()
+                // 给贴底的操作栏让位：最后一行能滚到它上面，不会被盖住
+                if (bottomBar != null) {
+                    Spacer(Modifier.height(76.dp))
+                }
             }
             if (header != null) {
                 // 控件按住期间把 header 拖动关掉：header 浮层盖在列表上，命中到不了
@@ -305,13 +311,26 @@ fun SteppedBottomSheet(
                     }
                 }
             }
+            // 多选操作栏：贴面板底边、浮在内容之上
+            if (bottomBar != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 12.dp),
+                ) {
+                    bottomBar()
+                }
+            }
             // 提示条：画在面板自己的窗口里、贴面板底边。页面那份压不过这个 window，
-            // 只能在这里再挂一份；浮在内容之上，列表滚到底也盖不住它
+            // 只能在这里再挂一份；浮在内容之上，列表滚到底也盖不住它。
+            // 有多选栏时抬到它上方，批量操作的结果提示才看得见
             SheetFeedback(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = if (bottomBar != null) 76.dp else 12.dp),
             )
         }
     }

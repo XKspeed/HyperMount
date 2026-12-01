@@ -138,6 +138,11 @@ kill_fatal_monitor() {
 
 cleanup() {
     [ -n "${LPID}" ] && kill "${LPID}" 2>/dev/null
+    # 这一轮没抓到任何日志（0 字节）就别留文件，日志页里一份空 log 没有用
+    if [ -n "${LOG_FILE}" ] && [ -f "${LOG_FILE}" ] && [ ! -s "${LOG_FILE}" ]; then
+        sleep 0.2
+        [ -s "${LOG_FILE}" ] || rm -f "${LOG_FILE}" 2>/dev/null
+    fi
     kill_fatal_monitor
     for _p in ${UP_PIDS} ${DOWN_PIDS}; do kill "${_p}" 2>/dev/null; done
     for _f in ${UP_FILES} ${DOWN_FILES}; do rm -f "${_f}" 2>/dev/null; done
@@ -472,6 +477,27 @@ APK="${MODDIR}/MiuiSystemUI.apk"
 AIM_APK="${MODDIR}/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk"
 get_log_size() { stat -c%s "${LOG_FILE}" 2>/dev/null || echo 0; }
 stop_log() { kill "${LPID}" 2>/dev/null; sleep 1; kill -9 "${LPID}" 2>/dev/null; K=$(($(get_log_size)/1024)); }
+
+# 日志抓取统一交给 bin/logd：模块里只它一个进程开 logcat。
+# 参数 "--clear" 表示先清空 crash 缓冲；logd 不在时退回直接 logcat。
+_LOGD="${MODDIR}/bin/logd"
+start_log() {
+    if [ -x "${_LOGD}" ]; then
+        if command -v setsid >/dev/null 2>&1; then
+            setsid "${_LOGD}" --dir "${MODDIR}" --stream "${LOG_FILE}" $1 >/dev/null 2>&1 < /dev/null &
+        else
+            "${_LOGD}" --dir "${MODDIR}" --stream "${LOG_FILE}" $1 >/dev/null 2>&1 < /dev/null &
+        fi
+    else
+        [ "$1" = "--clear" ] && logcat -c -b crash
+        if command -v setsid >/dev/null 2>&1; then
+            setsid logcat -b crash > "${LOG_FILE}" 2>&1 < /dev/null &
+        else
+            logcat -b crash > "${LOG_FILE}" 2>&1 < /dev/null &
+        fi
+    fi
+    LPID=$!
+}
 finish() { set_desc "$1" "${K}"; exit ${2:-0}; }
 
 echo "${LINE}"; tl start_banner; echo "${LINE}"; sleep 1
@@ -570,16 +596,10 @@ touch "${LOG_FILE}"
 # ANR 那一轮同理：crash 缓冲里存着判死依据，清了就没得看
 if [ "${NOW_MODE}" = "1" ] || [ "${_cv_anr}" = "1" ]; then
     debug "$(t dbg_keep_crash)"
+    start_log ""
 else
-    logcat -c -b crash
+    start_log "--clear"
 fi
-# 用 setsid 让 logcat 脱离进程组，防止父进程退出时被清理
-if command -v setsid >/dev/null 2>&1; then
-    setsid logcat -b crash > "${LOG_FILE}" 2>&1 < /dev/null &
-else
-    logcat -b crash > "${LOG_FILE}" 2>&1 < /dev/null &
-fi
-LPID=$!
 printf "$(t dbg_logcat_pid)\n" "${LPID}"
 
 if [ "${LOG_MODE}" -eq 1 ]; then
@@ -725,12 +745,7 @@ while :; do
             printf "$(t dbg_log_rotate)\n" "${LOG_MAX_BYTES}"
             kill "${LPID}" 2>/dev/null; sleep 0.2; kill -9 "${LPID}" 2>/dev/null
             : > "${LOG_FILE}"
-            if command -v setsid >/dev/null 2>&1; then
-                setsid logcat -b crash > "${LOG_FILE}" 2>&1 < /dev/null &
-            else
-                logcat -b crash > "${LOG_FILE}" 2>&1 < /dev/null &
-            fi
-            LPID=$!
+            start_log ""
             LAST_SIZE=0
             FLOOD_HITS=0
         fi

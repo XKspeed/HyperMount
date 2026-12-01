@@ -117,4 +117,8 @@ dependencies {
     // libsu —— root 命令执行（topjohnwu，Magisk 作者，2.1k star）
     // 用它的常驻 shell，避免每条命令都 fork 一个 su 进程
     implementation("com.github.topjohnwu.libsu:core:6.0.0")
+
+    // 7z 打包：快照批量导出打成 .7z。AAR 自带 arm64-v8a 的 native 库（16KB page 对齐），
+    // 通过 JitPack 发布；abiFilters 只留 arm64，其余 ABI 的 .so 不会进包。
+    implementation("com.github.omicronapps:7-Zip-JBinding-4Android:Release-16.02-2.03")
 }

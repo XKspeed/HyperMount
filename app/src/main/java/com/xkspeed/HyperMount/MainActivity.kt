@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.xkspeed.HyperMount.core.McpService
+import com.xkspeed.HyperMount.core.SnapshotConfig
 import com.xkspeed.HyperMount.core.mcp.McpConfig
 import com.xkspeed.HyperMount.i18n.AppLang
 import com.xkspeed.HyperMount.ui.App
@@ -46,6 +47,8 @@ class MainActivity : ComponentActivity() {
         UiConfigState.load(this)
         // 语言也一样：跟随系统/中文/English 切换立即生效 靠组合期重读
         AppLang.load(this)
+        // 快照导出压缩等级：拖动后落盘，启动时恢复
+        SnapshotConfig.load(this)
         // MCP 开关是常驻的：上次开着 这次启动直接恢复监听
         McpConfig.load(this)
         if (McpConfig.enabled) McpService.start(this)

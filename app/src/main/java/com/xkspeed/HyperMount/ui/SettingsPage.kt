@@ -30,12 +30,14 @@ import androidx.compose.ui.unit.dp
 import com.xkspeed.HyperMount.core.AppLog
 import com.xkspeed.HyperMount.core.Module
 import com.xkspeed.HyperMount.core.ModuleState
+import com.xkspeed.HyperMount.core.SnapshotConfig
 import com.xkspeed.HyperMount.core.UpdateChannel
 import com.xkspeed.HyperMount.i18n.AppLang
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
 import com.xkspeed.HyperMount.ui.component.glass.TopBarTuning
 import com.xkspeed.HyperMount.ui.components.SectionCard
+import com.xkspeed.HyperMount.ui.components.SliderInputPreference
 import com.xkspeed.HyperMount.ui.components.locateHighlight
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -52,6 +54,7 @@ import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -159,6 +162,27 @@ fun SettingsPage(
                             },
                             state = select,
                         )
+                    }
+                }
+                // 导出包压缩等级：1=最快，9=极限压缩最小；默认 1
+                item {
+                    SectionCard {
+                        androidx.compose.foundation.layout.Column(
+                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            SliderInputPreference(
+                                title = t("导出包压缩等级", "Export compression level"),
+                                value = SnapshotConfig.level.toFloat(),
+                                defaultValue = SnapshotConfig.DEFAULT_LEVEL.toFloat(),
+                                onValueChange = { SnapshotConfig.updateLevel(it.roundToInt()) },
+                                onValueChangeFinished = { SnapshotConfig.save(context) },
+                                valueRange = SnapshotConfig.MIN_LEVEL.toFloat()..SnapshotConfig.MAX_LEVEL.toFloat(),
+                                steps = SnapshotConfig.MAX_LEVEL - SnapshotConfig.MIN_LEVEL - 1,
+                                valueText = "${SnapshotConfig.level}",
+                                inputUnit = "",
+                                insideMargin = PaddingValues(horizontal = 0.dp, vertical = 14.dp),
+                            )
+                        }
                     }
                 }
                 item { SmallTitle(t("运行", "General")) }

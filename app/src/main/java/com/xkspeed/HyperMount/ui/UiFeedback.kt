@@ -2,15 +2,21 @@ package com.xkspeed.HyperMount.ui
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.Snackbar
+import top.yukonga.miuix.kmp.basic.SnackbarData
 import top.yukonga.miuix.kmp.basic.SnackbarDuration
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.SnackbarResult
+import top.yukonga.miuix.kmp.basic.SnackbarVisuals
 
 /**
  * 底部提示条
@@ -43,8 +49,12 @@ object UiFeedback {
      * 弹一条提示；返回 true 表示用户点了右侧按钮。
      *
      * 带按钮的多留一会儿（6 秒），够按；不带按钮 3 秒。
+     *
+     * 同时最多留一条：新提示进来前先让旧的那条 dismiss，
+     * 否则 miuix 的 SnackbarHost 会把它们叠成一列，撤销按钮点错对象。
      */
     suspend fun show(message: String, action: String? = null): Boolean {
+        host.newestSnackbarData()?.dismiss()
         val result = host.showSnackbar(
             message = message,
             actionLabel = action,
@@ -57,18 +67,69 @@ object UiFeedback {
     suspend fun toast(message: String) {
         show(message)
     }
+
+    /** 提示条的展示时长（与 [show] 里的 duration 同源） */
+    internal fun durationMillis(visuals: SnackbarVisuals): Long = when (val d = visuals.duration) {
+        is SnackbarDuration.Custom -> d.durationMillis
+        SnackbarDuration.Short -> 4000L
+        SnackbarDuration.Long -> 10000L
+        SnackbarDuration.Indefinite -> 0L
+    }
+}
+
+/**
+ * 带撤销按钮的提示在文字末尾显示剩余秒数，每秒刷新。
+ *
+ * 包装的是 SnackbarData 而不是改状态里的 message：`SnackbarHost` 用 visuals.duration
+ * 计时，动态改 message 会让计时和显示脱节。这里只改绘制期看到的文字，
+ * dismiss / performAction 原样转发给原始 data，宿主与调用方都无感。
+ */
+@Composable
+internal fun CountdownSnackbar(data: SnackbarData) {
+    val totalMs = UiFeedback.durationMillis(data.visuals)
+    val hasAction = data.visuals.actionLabel != null
+    var remaining by remember(data) {
+        mutableIntStateOf(if (hasAction && totalMs > 0) (totalMs / 1000).toInt() else 0)
+    }
+    if (hasAction && totalMs > 0) {
+        LaunchedEffect(data) {
+            while (remaining > 0) {
+                delay(1000)
+                remaining--
+            }
+        }
+    }
+    val decorated = remember(data, remaining) {
+        object : SnackbarData {
+            override val visuals: SnackbarVisuals = data.visuals.copy(
+                message = if (hasAction && totalMs > 0) {
+                    "${data.visuals.message} · ${remaining}s"
+                } else {
+                    data.visuals.message
+                },
+            )
+
+            override suspend fun dismiss() = data.dismiss()
+            override suspend fun performAction() = data.performAction()
+        }
+    }
+    Snackbar(decorated)
 }
 
 /**
  * 页面层的提示条宿主
  *
  * 只在没有底部面板时挂。位置由调用方给（贴在悬浮底栏 + 操作卡上方），
- * 宽度整行，样式就是库自带的 Snackbar（底色重、强调）。
+ * 宽度整行，样式就是库自带的 Snackbar。
  */
 @Composable
 fun FeedbackOverlay(modifier: Modifier = Modifier) {
     if (UiFeedback.sheetOpen) return
-    SnackbarHost(state = UiFeedback.host, modifier = modifier.fillMaxWidth())
+    SnackbarHost(
+        state = UiFeedback.host,
+        modifier = modifier.fillMaxWidth(),
+        content = { CountdownSnackbar(it) },
+    )
 }
 
 /**
@@ -79,7 +140,11 @@ fun FeedbackOverlay(modifier: Modifier = Modifier) {
  */
 @Composable
 fun SheetFeedback(modifier: Modifier = Modifier) {
-    SnackbarHost(state = UiFeedback.host, modifier = modifier.fillMaxWidth())
+    SnackbarHost(
+        state = UiFeedback.host,
+        modifier = modifier.fillMaxWidth(),
+        content = { CountdownSnackbar(it) },
+    )
 }
 
 /** 拦截提示能带用户去的位置：底栏页 + 页面里的哪一行（不是整张卡） */

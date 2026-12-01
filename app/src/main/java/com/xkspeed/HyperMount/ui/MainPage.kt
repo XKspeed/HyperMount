@@ -594,10 +594,16 @@ fun MainPage(
         show = showRescuePick,
         onDismiss = { showRescuePick = false },
         onPick = { snap ->
-            LogConfig.componentRescue = snap.path
-            LogConfig.autoReplace = true
-            LogConfig.save(context)
-            showRescuePick = false
+            // 先存一份私有加固副本，避免快照本体被删后救砖失效
+            val pin = Snapshots.rescueCopyPath(context, snap)
+            if (pin != null) {
+                LogConfig.componentRescue = pin
+                LogConfig.autoReplace = true
+                LogConfig.save(context)
+                showRescuePick = false
+            } else {
+                scope.launch { UiFeedback.toast(t("加固副本失败", "Failed to save the rescue copy")) }
+            }
         },
         onClear = {
             LogConfig.componentRescue = ""

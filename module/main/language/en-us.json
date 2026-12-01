@@ -225,6 +225,7 @@
   "inst_no_watchd": "WARN bin/watchd missing, the rescue daemon will be unavailable",
   "inst_no_actiond": "WARN bin/actiond missing, rescue falls back to shell",
   "inst_no_ctl": "WARN bin/ctl missing, control commands fall back to shell",
+  "inst_no_logd": "WARN bin/logd missing, log capture falls back to per-caller",
   "inst_engine_c": "  Engine ready, shell fallback removed",
   "inst_engine_shell": "  Native engine unavailable, shell fallback kept",
   "inst_failed": "Install script failed, reflash or use another module manager",

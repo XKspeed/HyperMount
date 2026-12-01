@@ -279,9 +279,9 @@ chmod 755 "${MAIN}"/bin/* 2>/dev/null
 rm -rf "${BIN_TMP}"
 echo "原生二进制（本次新编）: $(cd "${MAIN}/bin" && ls -l | awk 'NR>1{printf "%s %s字节  ", $9, $5}')"
 
-# 四个二进制都是源码编出来的，缺一不可（build-bin.sh 已保证全编出，这里再兜一道）
-# probe 少了的后果是安装时判不了 C 端可用，整个模块会退回 shell 实现
-for _bin in watchd actiond ctl probe; do
+# 五个二进制都是源码编出来的，缺一不可（build-bin.sh 已保证全编出，这里再兜一道）
+# logd 是日志抓取的唯一入口，少了它各调用方会退回自己起 logcat
+for _bin in watchd actiond ctl logd probe; do
     [ -x "${MAIN}/bin/${_bin}" ] || {
         echo "错误: main/bin/${_bin} 不存在，编译未完整产出"
         exit 1

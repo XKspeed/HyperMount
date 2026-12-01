@@ -225,6 +225,7 @@
   "inst_no_watchd": "⚠️ 包里没有可执行的 bin/watchd，全局守护将不可用",
   "inst_no_actiond": "⚠️ 包里没有 bin/actiond，救砖将使用 shell 版",
   "inst_no_ctl": "⚠️ 包里没有 bin/ctl，控制命令将使用 shell 版",
+  "inst_no_logd": "⚠️ 包里没有 bin/logd，日志抓取将使用各自实现",
   "inst_engine_c": "  ⚙ 原生引擎就绪，shell 实现已移除",
   "inst_engine_shell": "  ⚙ 原生引擎不可用，已回退到 shell 实现",
   "inst_failed": "❌ 安装脚本执行失败，请重装或换一个模块管理器",

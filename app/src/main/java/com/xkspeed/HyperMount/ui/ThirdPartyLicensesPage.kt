@@ -70,13 +70,7 @@ fun ThirdPartyLicensesPage(
         ),
         OssLibrary(
             name = "Miuix",
-            version = "0.9.4",
-            license = "Apache-2.0",
-            website = "https://github.com/compose-miuix-ui/miuix",
-        ),
-        OssLibrary(
-            name = "miuix-nav",
-            version = t("0.9.4（内嵌导航）", "0.9.4 (embedded navigation)"),
+            version = t("0.9.4（含内嵌导航）", "0.9.4 (with embedded navigation)"),
             license = "Apache-2.0",
             website = "https://github.com/compose-miuix-ui/miuix",
         ),
@@ -97,6 +91,12 @@ fun ThirdPartyLicensesPage(
             version = "6.0.0",
             license = "Apache-2.0",
             website = "https://github.com/topjohnwu/libsu",
+        ),
+        OssLibrary(
+            name = "7-Zip JBinding",
+            version = t("16.02-2.03（快照 7z 导出）", "16.02-2.03 (7z export)"),
+            license = "LGPL-2.1",
+            website = "https://github.com/omicronapps/7-Zip-JBinding-4Android",
         ),
         OssLibrary(
             name = "HyperCeiler",

@@ -470,10 +470,7 @@ private fun GlassBackButton(
         iconSize = iconSize,
         iconOffset = iconOffset,
         backdropAlpha = { glassAlpha() },
-        shadowAlpha = { glassAlpha() },
-        edgeLightAlpha = { glassAlpha() },
         draggable = true,
-        adaptiveLuminance = true,
     )
 }
 

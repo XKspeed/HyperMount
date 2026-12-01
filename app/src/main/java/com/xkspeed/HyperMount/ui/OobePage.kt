@@ -1525,7 +1525,6 @@ internal fun StepScaffold(
                 iconOffset = DpOffset((-2).dp, 0.dp),
                 buttonHeight = 44.dp,
                 draggable = true,
-                adaptiveLuminance = true,
             )
         }
 

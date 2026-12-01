@@ -174,6 +174,14 @@ fun GlassSheetHeader(
     leadingDescription: String,
     onLeading: () -> Unit,
     leadingTintAlpha: Float = 1f,
+    /**
+     * 长按左上角主操作（如快照页的「＋」进多选）。不传则该按钮无长按行为。
+     */
+    onLeadingLongPress: (() -> Unit)? = null,
+    /** 主图标自转角：快照多选态把「＋」逆时针转 45° 变「×」 */
+    leadingRotation: Float = 0f,
+    /** 主图标缩放：多选态配合旋转补一个 √2，让转成「×」后视觉大小不变 */
+    leadingScale: Float = 1f,
     onClose: (() -> Unit)? = null,
     searchable: Boolean = false,
     searching: Boolean = false,
@@ -323,8 +331,6 @@ fun GlassSheetHeader(
                             iconOffset = DpOffset(0.dp, (-1).dp),
                             buttonHeight = HEADER_BUTTON,
                             backdropAlpha = { glass },
-                            shadowAlpha = { glass },
-                            edgeLightAlpha = { glass },
                             glowAlpha = glowAlpha,
                             iconTint = MiuixTheme.colorScheme.onSurface.copy(alpha = leadingTintAlpha),
                             // 和主界面顶栏那颗同一套：按下放大 + 高光、跟手微倾、松手回弹。
@@ -332,6 +338,9 @@ fun GlassSheetHeader(
                             draggable = true,
                             onHeldChange = holdControl,
                             consumeDrag = true,
+                            onLongPress = onLeadingLongPress,
+                            iconRotation = leadingRotation,
+                            iconScale = leadingScale,
                         )
                         Text(
                             title,

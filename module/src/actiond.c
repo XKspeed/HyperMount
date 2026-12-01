@@ -62,6 +62,7 @@ static char p_selfmark[PATH_MAX];
 static char p_watchpid[PATH_MAX];
 static char p_pidfile[PATH_MAX];
 static char p_actiond[PATH_MAX];    /* 自己，留给日志 */
+static char p_logd[PATH_MAX];       /* 全模块唯一的日志抓取进程 */
 static char logfile[PATH_MAX + 300];
 static char rescue_apk[PATH_MAX];
 static char aim_apk[PATH_MAX];
@@ -492,6 +493,14 @@ static void kill_pid(pid_t p, int sig) {
     if (p > 0) kill(p, sig);
 }
 
+/* 一次测试没抓到任何日志（0 字节）就别留文件：日志页里一份空 log 没有任何用 */
+static void drop_empty_log(void) {
+    if (!logfile[0]) return;
+    struct stat st;
+    if (stat(logfile, &st) != 0) return;
+    if (S_ISREG(st.st_mode) && st.st_size == 0) unlink(logfile);
+}
+
 static void cleanup(void) {
     if (log_pid > 0) {
         kill(log_pid, SIGTERM);
@@ -510,8 +519,12 @@ static void cleanup(void) {
 static void on_signal(int sig) {
     (void)sig;
     /* stop 里只等 0.3 秒就 SIGKILL，来不及从主循环返回，直接在这里收尾。
-     * cleanup 里只做 kill/close/unlink，都是 async-signal-safe 的。 */
+     * cleanup 里只做 kill/close/unlink，都是 async-signal-safe 的；
+     * drop_empty_log 里的 stat 是直接的系统调用，单线程进程里不会跟主流程打架。 */
     cleanup();
+    /* 等 logcat 子进程死透再判大小：它手里可能还有没落盘的一小段 */
+    usleep(150000);
+    drop_empty_log();
     _exit(0);
 }
 
@@ -948,44 +961,71 @@ static int cover_test_apk(void) {
 
 /* ---------------- logcat ---------------- */
 
-static pid_t start_logcat(void) {
+static void msleep(int ms) {
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+}
+
+/**
+ * 起日志抓取：优先交给 bin/logd，模块里只允许它一个进程开 logcat。
+ *
+ * clear=1 先清空 crash buffer 再抓（手动测试 / 音量为键救砖）；
+ * --now 模式要留住导致本次重启的那条栈，传 0。
+ *
+ * logd 拿不到锁（开机日志还在抓）时会很快退出，这里给 300ms
+ * 认出这种情况并返回 0，让调用方知道这次没抓到。
+ * logd 不存在时退回自己起 logcat，老环境与降级场景仍能工作。
+ */
+static pid_t start_logcat(int clear) {
     pid_t c = fork();
-    if (c == 0) {
-        int fd = open(logfile, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0) {
-            dup2(fd, STDOUT_FILENO);
-            dup2(fd, STDERR_FILENO);
-            if (fd > STDERR_FILENO) close(fd);
+    if (c != 0) {
+        if (c > 0) {
+            for (int i = 0; i < 6; i++) {
+                int st;
+                msleep(50);
+                if (waitpid(c, &st, WNOHANG) == c) return 0;
+            }
         }
-        setsid();
-        execl("/system/bin/logcat", "logcat", "-b", "crash", (char *)NULL);
-        execlp("logcat", "logcat", "-b", "crash", (char *)NULL);
-        _exit(127);
+        return c;
     }
-    return c;
+
+    char *argv[] = {
+        p_logd, "--dir", moddir, "--stream", logfile,
+        clear ? "--clear" : NULL, NULL,
+    };
+    execv(p_logd, argv);
+
+    /* logd 不在（旧模块 / 执行位丢失）：退回原来的做法 */
+    int fd = open(logfile, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        dup2(fd, STDOUT_FILENO);
+        dup2(fd, STDERR_FILENO);
+        if (fd > STDERR_FILENO) close(fd);
+    }
+    setsid();
+    execl("/system/bin/logcat", "logcat", "-b", "crash", (char *)NULL);
+    execlp("logcat", "logcat", "-b", "crash", (char *)NULL);
+    _exit(127);
 }
 
 static void stop_logcat(void) {
     if (log_pid <= 0) return;
     kill(log_pid, SIGTERM);
     kill(-log_pid, SIGTERM);
-    usleep(400000);
+    /* logd 收到 SIGTERM 要收 logcat 子进程并清理空文件，给足时间 */
+    for (int i = 0; i < 16; i++) {
+        if (waitpid(log_pid, NULL, WNOHANG) == log_pid) {
+            log_pid = 0;
+            return;
+        }
+        usleep(50000);
+    }
     kill(log_pid, SIGKILL);
     kill(-log_pid, SIGKILL);
     reap(log_pid);
     log_pid = 0;
-}
-
-static void clear_crash(void) {
-    pid_t c = fork();
-    if (c == 0) {
-        int fd = open("/dev/null", O_WRONLY);
-        if (fd >= 0) { dup2(fd, STDOUT_FILENO); dup2(fd, STDERR_FILENO); }
-        execl("/system/bin/logcat", "logcat", "-c", "-b", "crash", (char *)NULL);
-        execlp("logcat", "logcat", "-c", "-b", "crash", (char *)NULL);
-        _exit(127);
-    }
-    if (c > 0) waitpid(c, NULL, 0);
 }
 
 /* 等 PID 变化期间查 ANR：进程还在但界面已废 */
@@ -1081,6 +1121,7 @@ static long long scan_log(void) {
 static void finish(const char *status, int code) {
     long kb = (long)(file_size(logfile) / 1024);
     set_desc(status, kb, NULL);
+    drop_empty_log();
     cleanup();
     exit(code);
 }
@@ -1155,6 +1196,7 @@ int main(int argc, char **argv) {
     join(p_selfmark, sizeof p_selfmark, cfgdir, ".self_restart");
     join(p_watchpid, sizeof p_watchpid, workdir, "watch.pid");
     join(p_actiond, sizeof p_actiond, moddir, "bin/actiond");
+    join(p_logd, sizeof p_logd, moddir, "bin/logd");
     join(rescue_apk, sizeof rescue_apk, moddir, "MiuiSystemUI.apk");
     join(aim_apk, sizeof aim_apk, moddir, "system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk");
     join(p_pidfile, sizeof p_pidfile, cfgdir, now_mode ? "action-now.pid" : "action.pid");
@@ -1428,12 +1470,9 @@ int main(int argc, char **argv) {
         int fd = open(logfile, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0) close(fd);
     }
-    if (now_mode || anr_mode) {
-        debug(L("dbg_keep_crash"));
-    } else {
-        clear_crash();
-    }
-    log_pid = start_logcat();
+    /* --now 保住导致本次重启的栈；其余场景清空后重抓，判定才准 */
+    log_pid = start_logcat(!(now_mode || anr_mode));
+    if (now_mode || anr_mode) debug(L("dbg_keep_crash"));
     debug(L("dbg_logcat_pid"), i18n_num(log_pid));
 
     if (cfg.log_mode == 1) {
@@ -1535,7 +1574,7 @@ int main(int argc, char **argv) {
                 scan_plen = 0;
                 total_lines = 0;
                 stack_lines = 0;
-                log_pid = start_logcat();
+                log_pid = start_logcat(0);
                 last_size = 0;
                 flood_hits = 0;
             }
@@ -1553,7 +1592,7 @@ int main(int argc, char **argv) {
 
     if (key_up) key_result = "KEY_VOLUMEUP";
     else if (key_down) key_result = "KEY_VOLUMEDOWN";
-    else if (want_exit) { stop_logcat(); cleanup(); return 0; }
+    else if (want_exit) { stop_logcat(); drop_empty_log(); cleanup(); return 0; }
 
     ge_stop_all();
 

@@ -2,10 +2,15 @@ package com.xkspeed.HyperMount.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -18,9 +23,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,7 +40,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.xkspeed.HyperMount.core.Snapshot
@@ -45,24 +57,53 @@ import com.xkspeed.HyperMount.ui.component.SHEET_HEADER_HEIGHT
 import com.xkspeed.HyperMount.ui.component.SHEET_HEADER_LIFT
 import com.xkspeed.HyperMount.ui.component.SteppedBottomSheet
 import com.xkspeed.HyperMount.ui.component.rememberSheetBackdrop
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.cos
+import kotlin.math.sin
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Add
+import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Download
+import top.yukonga.miuix.kmp.icon.extended.Edit
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.window.WindowDialog
 
-/** 底部弹出里的几种视图：列表 → 单条详情 → 重命名 / 删除确认 */
-private enum class SnapshotSheetView { List, Detail, Rename, Delete }
+/** √2：「＋」转成「×」后外接正方形缩到 1/√2，放大这么多才等大 */
+private const val ROOT_TWO = 1.41421356f
+
+/**
+ * 导出包用的应用级 scope。
+ *
+ * 导出 job 不能挂在页面的 rememberCoroutineScope 上：点了「后台运行」后用户常会切 tab，
+ * HorizontalPager 把离屏页面销毁，页面 scope 一取消，后台打包就被中断、完成提示再也弹不出来。
+ * 这里用一个不随页面走的 scope，让后台导出真正跑到底；提示走全局 UiFeedback.host，
+ * 面板开/关分别由面板内、页面层那两份宿主接力，所以两种状态都看得见。
+ */
+private val ExportScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+/** 底部面板里的几种视图：列表 → 单条详情 → 重命名 / 删除确认 / 批量重命名 */
+private enum class SnapshotSheetView { List, Detail, Rename, Delete, BatchRename }
 
 /**
  * 快照面板
  *
- * 不单开页面：界面页 / 组件页点「快照」直接从底部升起，记一份、挑一份设成救砖、
- * 重命名或导出，看完往下一划就回去了。走 [SteppedBottomSheet]（30/50/80 三档）而不是
- * Overlay 版 —— Overlay 版要宿主 Scaffold 提供弹层容器，这几页用的是自己的 ScrollPage，接了也不弹。
+ * 不单开页面：界面页 / 组件页点「快照」直接从底部升起，记一份、挑一份设成救砖。
+ * 列表走 [SteppedBottomSheet]（30/50/80 三档），这个面板**常驻不关**；点进单条后
+ * 在它上面再盖一个 [WindowDialog]（maxWidth 560dp）做详情 / 重命名 / 删除 —— 底下的
+ * 列表还在，关掉对话框就回到原来的档位，不会连面板一起消失。
+ *
+ * 长按左上角「＋」进多选：[selected] 记录勾选顺序；底栏重命名 / 导出 / 删除都按这个顺序处理。
  *
  * @param kind [Snapshots.KIND_SYSTEMUI] 或 [Snapshots.KIND_PLUGIN]，决定记录哪一份、列哪些
  */
@@ -83,6 +124,17 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
+    // 批量导出进度弹窗：exporting 控制显示；cancelRequested 供 pack7z 真中断；
+    // exportJob 供「取消」主动取消协程；background 决定完成后直弹分享还是走底部提示
+    var exporting by remember { mutableStateOf(false) }
+    val cancelRequested = remember { AtomicBoolean(false) }
+    var exportJob by remember { mutableStateOf<Job?>(null) }
+    var background by remember { mutableStateOf(false) }
+
+    // 多选：selected 是 id 列表，勾选先后即列表顺序（批量重命名的 -N 依此）
+    var multiSelect by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<List<String>>(emptyList()) }
+
     // 每次拉开都回到列表并重读一次：另一个入口刚记的那份这边也要看到
     LaunchedEffect(show) {
         if (show) {
@@ -92,6 +144,8 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
             working = false
             searching = false
             query = ""
+            multiSelect = false
+            selected = emptyList()
             Snapshots.load(context)
         }
     }
@@ -110,12 +164,39 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
     } else {
         list.filter { it.name.contains(query.trim(), ignoreCase = true) }
     }
+    // 按勾选顺序取出选中的快照（列表里被删掉的自动跳过）
+    val selectedOrdered = selected.mapNotNull { id -> list.firstOrNull { it.id == id } }
+
     val title = when (view) {
         SnapshotSheetView.List ->
-            if (isPlugin) t("组件快照", "Component snapshots") else t("界面快照", "Interface snapshots")
+            if (multiSelect) {
+                t("已选 ${selected.size} 项", "${selected.size} selected")
+            } else if (isPlugin) {
+                t("组件快照", "Component snapshots")
+            } else {
+                t("界面快照", "Interface snapshots")
+            }
         SnapshotSheetView.Detail -> detail?.name.orEmpty()
         SnapshotSheetView.Rename -> t("重命名", "Rename")
+        SnapshotSheetView.BatchRename -> t("批量重命名", "Batch rename")
         SnapshotSheetView.Delete -> t("删除快照", "Delete snapshot")
+    }
+
+    fun enterMultiSelect() {
+        if (list.isEmpty()) return
+        multiSelect = true
+        selected = emptyList()
+        searching = false
+        query = ""
+    }
+
+    fun exitMultiSelect() {
+        multiSelect = false
+        selected = emptyList()
+    }
+
+    fun toggleSelect(snap: Snapshot) {
+        selected = if (snap.id in selected) selected - snap.id else selected + snap.id
     }
 
     val capture = {
@@ -142,6 +223,97 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
         }
     }
 
+    // 多选底栏：重命名 / 导出 / 删除，按勾选顺序
+    val multiBar: @Composable () -> Unit = {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(MiuixTheme.colorScheme.surfaceContainer)
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MultiBarButton(
+                text = t("重命名", "Rename"),
+                icon = MiuixIcons.Edit,
+                tint = MiuixTheme.colorScheme.onSurface,
+            ) {
+                if (selectedOrdered.isEmpty()) {
+                    scope.launch { UiFeedback.toast(t("还没勾选快照", "No snapshot selected")) }
+                } else {
+                    renameText = ""
+                    view = SnapshotSheetView.BatchRename
+                }
+            }
+            MultiBarButton(
+                text = t("导出", "Export"),
+                icon = MiuixIcons.Download,
+                tint = MiuixTheme.colorScheme.onSurface,
+                // 需求：把 download 的箭头反向（朝上＝导出）
+                flipIcon = true,
+            ) {
+                if (selectedOrdered.isEmpty()) {
+                    scope.launch { UiFeedback.toast(t("还没勾选快照", "No snapshot selected")) }
+                } else {
+                    cancelRequested.set(false)
+                    background = false
+                    exporting = true
+                    val chosen = selectedOrdered
+                    exportJob = ExportScope.launch {
+                        val result = Snapshots.pack7z(context, chosen, isCancelled = { cancelRequested.get() })
+                        exporting = false
+                        exportJob = null
+                        when {
+                            result.cancelled -> Unit // 用户取消：不弹任何提示
+                            result.error != null -> UiFeedback.toast(result.error)
+                            result.archive != null -> {
+                                val archive = result.archive
+                                val skippedMsg = if (result.skipped > 0) {
+                                    t("已跳过 ${result.skipped} 份失效快照", "Skipped ${result.skipped} missing snapshots")
+                                } else null
+                                if (background) {
+                                    // 后台模式：不直弹分享，用底部带 action 的提示，点提示再打开
+                                    val base = t("打包完成 点击打开分享", "Packed — tap to share")
+                                    val opened = UiFeedback.show(
+                                        if (skippedMsg != null) "$base · $skippedMsg" else base,
+                                        t("分享", "Share"),
+                                    )
+                                    if (opened) {
+                                        val err = Snapshots.shareArchive(context, archive)
+                                        if (err != null) UiFeedback.toast(err)
+                                    }
+                                } else {
+                                    val err = Snapshots.shareArchive(context, archive)
+                                    if (err != null) UiFeedback.toast(err)
+                                    else if (skippedMsg != null) UiFeedback.toast(skippedMsg)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            MultiBarButton(
+                text = t("删除", "Delete"),
+                icon = MiuixIcons.Delete,
+                tint = MiuixTheme.colorScheme.error,
+            ) {
+                if (selectedOrdered.isEmpty()) {
+                    scope.launch { UiFeedback.toast(t("还没勾选快照", "No snapshot selected")) }
+                } else {
+                    val count = selectedOrdered.size
+                    scope.launch {
+                        val err = Snapshots.removeMany(context, selectedOrdered)
+                        exitMultiSelect()
+                        UiFeedback.toast(
+                            err ?: t("已删除 $count 份快照", "Deleted $count snapshots"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 底下的列表面板：常驻不关，弹对话框时它还在
     SteppedBottomSheet(
         show = show,
         onDismissRequest = onDismiss,
@@ -152,21 +324,33 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
         // 搜索态别抢输入框的选词手势
         headerDragEnabled = !searching,
         scrollResetKey = view,
+        bottomBar = multiBar.takeIf { multiSelect && view == SnapshotSheetView.List },
         header = { expanded ->
             GlassSheetHeader(
                 title = title,
                 backdrop = backdrop,
                 expanded = expanded,
-                leadingIcon = MiuixIcons.Download,
-                leadingDescription = if (capturing) {
+                leadingIcon = MiuixIcons.Add,
+                leadingDescription = if (multiSelect) {
+                    t("取消多选", "Exit selection")
+                } else if (capturing) {
                     t("正在复制…", "Copying…")
                 } else {
-                    t("记录当前快照", "Take a snapshot")
+                    t("记录当前快照 长按进多选", "Snapshot · long-press to select")
                 },
-                onLeading = capture,
+                onLeading = if (multiSelect) {
+                    { exitMultiSelect() }
+                } else {
+                    capture
+                },
+                onLeadingLongPress = if (multiSelect) null else ({ enterMultiSelect() }),
+                // 加号逆时针转 45° = 叉，作为「取消多选」；
+                // 「＋」的臂是边长、转成「×」后外接正方形缩到 1/√2，同步放大 √2 视觉才等大
+                leadingRotation = if (multiSelect) -45f else 0f,
+                leadingScale = if (multiSelect) ROOT_TWO else 1f,
                 leadingTintAlpha = if (capturing) 0.4f else 1f,
                 onClose = onDismiss,
-                searchable = view == SnapshotSheetView.List,
+                searchable = view == SnapshotSheetView.List && !multiSelect,
                 searching = searching,
                 query = query,
                 onQueryChange = { query = it },
@@ -180,113 +364,190 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
         },
     ) {
         Column(Modifier.fillMaxWidth().layerBackdrop(backdrop)) {
-            // 列表 → 详情 → 重命名：内容高度差一大截，直接换就是"啪"地缩下去。
-            // SizeTransform 把容器高度也纳入动画，面板才是平滑地收 / 展
-            AnimatedContent(
-                targetState = view,
-                transitionSpec = {
-                    (fadeIn(tween(170)) togetherWith fadeOut(tween(110)))
-                        .using(SizeTransform(clip = false))
-                },
-                label = "snapshotView",
-            ) { current ->
-                Column(Modifier.fillMaxWidth()) {
-                    when (current) {
-                        SnapshotSheetView.List -> {
-                            if (list.isEmpty()) {
-                                Text(
-                                    t("还没有快照", "No snapshots yet"),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 26.dp),
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    style = MiuixTheme.textStyles.subtitle,
-                                    textAlign = TextAlign.Center,
-                                )
-                            } else if (shown.isEmpty()) {
-                                Text(
-                                    t("没有匹配的快照", "No matching snapshots"),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 26.dp),
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    style = MiuixTheme.textStyles.subtitle,
-                                    textAlign = TextAlign.Center,
-                                )
-                            } else {
-                                shown.forEach { snap ->
-                                    SnapshotRow(snap) {
-                                        detail = snap
-                                        view = SnapshotSheetView.Detail
-                                    }
-                                }
-                            }
+            if (list.isEmpty()) {
+                Text(
+                    t("还没有快照", "No snapshots yet"),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 26.dp),
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.subtitle,
+                    textAlign = TextAlign.Center,
+                )
+            } else if (shown.isEmpty()) {
+                Text(
+                    t("没有匹配的快照", "No matching snapshots"),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 26.dp),
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.subtitle,
+                    textAlign = TextAlign.Center,
+                )
+            } else {
+                shown.forEach { snap ->
+                    SnapshotRow(
+                        snap = snap,
+                        multiSelect = multiSelect,
+                        checked = snap.id in selected,
+                        order = selected.indexOf(snap.id).let { if (it >= 0) it + 1 else 0 },
+                    ) {
+                        if (multiSelect) {
+                            toggleSelect(snap)
+                        } else {
+                            detail = snap
+                            view = SnapshotSheetView.Detail
                         }
+                    }
+                }
+            }
+        }
+    }
 
-                        SnapshotSheetView.Detail -> {
-                            val snap = detail
-                            if (snap != null) {
-                                Text(
-                                    "${snap.kindLabel} · ${snap.version} · ${snap.sizeLabel} · ${snap.timeLabel}",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 2.dp, bottom = 6.dp),
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    style = MiuixTheme.textStyles.subtitle,
-                                    textAlign = TextAlign.Center,
-                                )
-                                SheetGroup {
-                                    SheetAction(t("重命名", "Rename"), divider = false) {
-                                        renameText = snap.name
-                                        view = SnapshotSheetView.Rename
-                                    }
-                                    if (snap.exists) {
-                                        SheetAction(t("设为救砖", "Use as rescue")) {
-                                            if (working) return@SheetAction
-                                            working = true
-                                            scope.launch {
-                                                val err = Snapshots.setAsRescue(context, snap)
-                                                working = false
-                                                UiFeedback.toast(
-                                                    err ?: if (snap.kind == Snapshots.KIND_PLUGIN) {
-                                                        t("已设为救砖组件", "Set as rescue component")
-                                                    } else {
-                                                        t("已复制到模块 作为救砖界面", "Copied into the module as the rescue build")
-                                                    },
-                                                )
-                                            }
-                                        }
-                                        SheetAction(t("导出", "Export")) {
-                                            scope.launch {
-                                                val err = Snapshots.share(context, snap)
-                                                if (err != null) UiFeedback.toast(err)
-                                            }
-                                        }
-                                    }
-                                    SheetAction(
-                                        text = t("删除", "Delete"),
-                                        color = MiuixTheme.colorScheme.error,
-                                    ) {
-                                        view = SnapshotSheetView.Delete
-                                    }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                SheetGroup {
-                                    SheetAction(
-                                        text = t("返回", "Back"),
+    // 单条详情 / 重命名 / 删除 / 批量重命名：盖在列表面板之上的 wide dialog
+    val dialogVisible = show && view != SnapshotSheetView.List
+    WindowDialog(
+        show = dialogVisible,
+        title = title,
+        maxWidth = 560.dp,
+        onDismissRequest = {
+            view = SnapshotSheetView.List
+            detail = null
+        },
+    ) {
+        // 对话框是独立 window，提示条得在它自己的窗口里接力
+        DisposableEffect(dialogVisible) {
+            if (dialogVisible) UiFeedback.onSheetShown()
+            onDispose { if (dialogVisible) UiFeedback.onSheetHidden() }
+        }
+        Box(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().layerBackdrop(backdrop)) {
+                AnimatedContent(
+                    targetState = view,
+                    transitionSpec = {
+                        (fadeIn(tween(170)) togetherWith fadeOut(tween(110)))
+                            .using(SizeTransform(clip = false))
+                    },
+                    label = "snapshotDialogView",
+                ) { current ->
+                    Column(Modifier.fillMaxWidth()) {
+                        when (current) {
+                            SnapshotSheetView.Detail -> {
+                                val snap = detail
+                                if (snap != null) {
+                                    Text(
+                                        "${snap.kindLabel} · ${snap.version} · ${snap.sizeLabel} · ${snap.timeLabel}",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 2.dp, bottom = 6.dp),
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        divider = false,
-                                    ) {
-                                        view = SnapshotSheetView.List
-                                        detail = null
+                                        style = MiuixTheme.textStyles.subtitle,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    SheetGroup {
+                                        SheetAction(t("重命名", "Rename"), divider = false) {
+                                            renameText = snap.name
+                                            view = SnapshotSheetView.Rename
+                                        }
+                                        if (snap.exists) {
+                                            SheetAction(t("设为救砖", "Use as rescue")) {
+                                                if (working) return@SheetAction
+                                                working = true
+                                                scope.launch {
+                                                    val err = Snapshots.setAsRescue(context, snap)
+                                                    working = false
+                                                    UiFeedback.toast(
+                                                        err ?: if (snap.kind == Snapshots.KIND_PLUGIN) {
+                                                            t("已设为救砖组件", "Set as rescue component")
+                                                        } else {
+                                                            t("已复制到模块 作为救砖界面", "Copied into the module as the rescue build")
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                            SheetAction(t("导出", "Export")) {
+                                                scope.launch {
+                                                    val err = Snapshots.share(context, snap)
+                                                    if (err != null) UiFeedback.toast(err)
+                                                }
+                                            }
+                                        }
+                                        SheetAction(
+                                            text = t("删除", "Delete"),
+                                            color = MiuixTheme.colorScheme.error,
+                                        ) {
+                                            view = SnapshotSheetView.Delete
+                                        }
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    SheetGroup {
+                                        SheetAction(
+                                            text = t("返回", "Back"),
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            divider = false,
+                                        ) {
+                                            view = SnapshotSheetView.List
+                                            detail = null
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        SnapshotSheetView.Rename -> {
-                            val snap = detail
-                            if (snap != null) {
+                            SnapshotSheetView.Rename -> {
+                                val snap = detail
+                                if (snap != null) {
+                                    TextField(
+                                        value = renameText,
+                                        onValueChange = { renameText = it },
+                                        label = t("名称", "Name"),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Spacer(Modifier.height(18.dp))
+                                    Row(modifier = Modifier.fillMaxWidth()) {
+                                        TextButton(
+                                            text = t("取消", "Cancel"),
+                                            onClick = { view = SnapshotSheetView.Detail },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(20.dp))
+                                        TextButton(
+                                            text = t("保存", "Save"),
+                                            onClick = {
+                                                val name = renameText
+                                                view = SnapshotSheetView.Detail
+                                                scope.launch {
+                                                    val err = Snapshots.rename(context, snap, name)
+                                                    if (err != null) {
+                                                        UiFeedback.toast(err)
+                                                    } else {
+                                                        detail = Snapshots.of(kind).firstOrNull { it.id == snap.id } ?: snap
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    SheetGroup {
+                                        SheetAction(
+                                            text = t("返回", "Back"),
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            divider = false,
+                                        ) { view = SnapshotSheetView.Detail }
+                                    }
+                                }
+                            }
+
+                            SnapshotSheetView.BatchRename -> {
+                                Text(
+                                    t("按勾选顺序加序号：名称-1、名称-2 …", "Numbered by selection order: name-1, name-2 …"),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    style = MiuixTheme.textStyles.subtitle,
+                                    textAlign = TextAlign.Center,
+                                )
                                 TextField(
                                     value = renameText,
                                     onValueChange = { renameText = it },
@@ -298,7 +559,7 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     TextButton(
                                         text = t("取消", "Cancel"),
-                                        onClick = { view = SnapshotSheetView.Detail },
+                                        onClick = { view = SnapshotSheetView.List },
                                         modifier = Modifier.weight(1f),
                                     )
                                     Spacer(Modifier.width(20.dp))
@@ -306,85 +567,211 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                                         text = t("保存", "Save"),
                                         onClick = {
                                             val name = renameText
-                                            view = SnapshotSheetView.Detail
+                                            val ordered = selectedOrdered
+                                            view = SnapshotSheetView.List
                                             scope.launch {
-                                                val err = Snapshots.rename(context, snap, name)
-                                                if (err != null) {
-                                                    UiFeedback.toast(err)
-                                                } else {
-                                                    detail = Snapshots.of(kind).firstOrNull { it.id == snap.id } ?: snap
-                                                }
+                                                val err = Snapshots.renameMany(context, ordered, name)
+                                                exitMultiSelect()
+                                                UiFeedback.toast(
+                                                    err ?: t("已重命名 ${ordered.size} 份快照", "Renamed ${ordered.size} snapshots"),
+                                                )
                                             }
                                         },
                                         modifier = Modifier.weight(1f),
                                         colors = ButtonDefaults.textButtonColorsPrimary(),
                                     )
                                 }
-                                Spacer(Modifier.height(8.dp))
-                                SheetGroup {
-                                    SheetAction(
-                                        text = t("返回", "Back"),
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        divider = false,
-                                    ) { view = SnapshotSheetView.Detail }
-                                }
                             }
-                        }
 
-                        SnapshotSheetView.Delete -> {
-                            val snap = detail
-                            if (snap != null) {
-                                Text(
-                                    t(
-                                        "下载目录里的文件会一起删掉，之后不能再用来恢复",
-                                        "The file in Downloads is deleted too and can't be used to restore later",
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    style = MiuixTheme.textStyles.subtitle,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(Modifier.height(18.dp))
-                                Row(modifier = Modifier.fillMaxWidth()) {
-                                    TextButton(
-                                        text = t("取消", "Cancel"),
-                                        onClick = { view = SnapshotSheetView.Detail },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Spacer(Modifier.width(20.dp))
-                                    TextButton(
-                                        text = t("删除", "Delete"),
-                                        onClick = {
-                                            view = SnapshotSheetView.List
-                                            detail = null
-                                            scope.launch { Snapshots.remove(context, snap) }
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                                    )
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                SheetGroup {
-                                    SheetAction(
-                                        text = t("返回", "Back"),
+                            SnapshotSheetView.Delete -> {
+                                val snap = detail
+                                if (snap != null) {
+                                    Text(
+                                        t(
+                                            "快照文件会一并删除，之后不能再用来恢复",
+                                            "The snapshot file is deleted too and can't be used to restore later",
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        divider = false,
-                                    ) { view = SnapshotSheetView.Detail }
+                                        style = MiuixTheme.textStyles.subtitle,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Spacer(Modifier.height(18.dp))
+                                    Row(modifier = Modifier.fillMaxWidth()) {
+                                        TextButton(
+                                            text = t("取消", "Cancel"),
+                                            onClick = { view = SnapshotSheetView.Detail },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(20.dp))
+                                        TextButton(
+                                            text = t("删除", "Delete"),
+                                            onClick = {
+                                                view = SnapshotSheetView.List
+                                                detail = null
+                                                scope.launch { Snapshots.remove(context, snap) }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    SheetGroup {
+                                        SheetAction(
+                                            text = t("返回", "Back"),
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            divider = false,
+                                        ) { view = SnapshotSheetView.Detail }
+                                    }
                                 }
                             }
+
+                            SnapshotSheetView.List -> Unit
                         }
-                        }
+                    }
                 }
+            }
+            SheetFeedback(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 12.dp),
+            )
+        }
+    }
+
+    // 批量导出进度：盖在列表面板之上的独立对话框，导出中只能走「取消」或「后台运行」
+    WindowDialog(
+        show = exporting,
+        title = t("打包中", "Packing"),
+        maxWidth = 320.dp,
+        onDismissRequest = {
+            // 点外面 / 返回键当作取消：真中断并关弹窗
+            cancelRequested.set(true)
+            exportJob?.cancel()
+            exporting = false
+        },
+    ) {
+        DisposableEffect(exporting) {
+            if (exporting) UiFeedback.onSheetShown()
+            onDispose { if (exporting) UiFeedback.onSheetHidden() }
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            PackingSpinner()
+            Spacer(Modifier.height(16.dp))
+            Text(
+                t("打包中", "Packing…"),
+                color = MiuixTheme.colorScheme.onSurface,
+                style = MiuixTheme.textStyles.main,
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(Modifier.fillMaxWidth()) {
+                TextButton(
+                    text = t("后台运行", "Run in background"),
+                    onClick = {
+                        background = true
+                        exporting = false // job 继续跑，完成后走底部提示
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(12.dp))
+                TextButton(
+                    text = t("取消", "Cancel"),
+                    onClick = {
+                        cancelRequested.set(true)
+                        exportJob?.cancel()
+                        exporting = false
+                    },
+                    modifier = Modifier.weight(1f),
+                    // 红色文字、透明底：跟删除类文字按钮一个口径
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = MiuixTheme.colorScheme.error,
+                        disabledColor = Color.Transparent,
+                    ),
+                )
             }
         }
     }
 }
 
-/** 列表里的一条：名字 + 版本 / 大小 / 时间，右侧一个箭头表示还能点进去 */
+/**
+ * 导出进度指示器：30dp 的圆，一颗内切点绕着圆顺时针一直转。
+ *
+ * 用无限动画驱动角度，点沿圆周半径 r-dot 的位置画，转满 360° 无缝循环。
+ */
 @Composable
-private fun SnapshotRow(snap: Snapshot, onClick: () -> Unit) {
+private fun PackingSpinner() {
+    val infinite = rememberInfiniteTransition(label = "packingSpinner")
+    val angle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
+        label = "packingAngle",
+    )
+    val ringColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val dotColor = MiuixTheme.colorScheme.primary
+    Canvas(Modifier.size(30.dp)) {
+        val radius = size.minDimension / 2f
+        val dotRadius = radius * 0.22f
+        val orbit = radius - dotRadius
+        drawCircle(color = ringColor.copy(alpha = 0.25f), radius = radius, style = Stroke(1.5.dp.toPx()))
+        val rad = Math.toRadians(angle.toDouble())
+        val cx = center.x + orbit * cos(rad).toFloat()
+        val cy = center.y + orbit * sin(rad).toFloat()
+        drawCircle(color = dotColor, radius = dotRadius, center = Offset(cx, cy))
+    }
+}
+
+/** 多选底栏里的一颗：图标在上、文字在下 */
+@Composable
+private fun RowScope.MultiBarButton(
+    text: String,
+    icon: ImageVector,
+    tint: Color,
+    flipIcon: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = text,
+            modifier = Modifier
+                .size(22.dp)
+                .graphicsLayer { scaleY = if (flipIcon) -1f else 1f },
+            tint = tint,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(text, color = tint, style = MiuixTheme.textStyles.subtitle)
+    }
+}
+
+/**
+ * 列表里的一条：名字 + 版本 / 大小 / 时间。
+ * 普通态右侧一个「›」表示能点进去；多选态换成 checkbox，旁边标勾选序号。
+ */
+@Composable
+private fun SnapshotRow(
+    snap: Snapshot,
+    multiSelect: Boolean = false,
+    checked: Boolean = false,
+    order: Int = 0,
+    onClick: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -410,11 +797,28 @@ private fun SnapshotRow(snap: Snapshot, onClick: () -> Unit) {
                 style = MiuixTheme.textStyles.subtitle,
             )
         }
-        Text(
-            "›",
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            style = MiuixTheme.textStyles.main,
-        )
+        Spacer(Modifier.width(10.dp))
+        if (multiSelect) {
+            if (checked && order > 0) {
+                Text(
+                    order.toString(),
+                    color = MiuixTheme.colorScheme.primary,
+                    style = MiuixTheme.textStyles.main,
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Checkbox(
+                state = if (checked) ToggleableState.On else ToggleableState.Off,
+                onClick = null,
+                enabled = false,
+            )
+        } else {
+            Text(
+                "›",
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.main,
+            )
+        }
     }
 }
 
