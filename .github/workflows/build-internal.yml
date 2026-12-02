@@ -4,6 +4,11 @@ name: Build Internal
 # versionCode 每次 +1 并写回 main，保证清单的代号只涨不跌（正式发版会在此基础上再 +1）
 # 产物同时放两处：运行页底部的 Artifacts（手动下载）与固定 tag `internal` 的 prerelease（App 内测通道直接拉）
 # 与 Release 工作流同一套签名 装过正式版的机器可以直接覆盖安装
+#
+# 两个入口共用下面同一套打包逻辑：
+#   workflow_dispatch —— 手动打内测包（人随时可打，不受每夜版的提交检查约束）
+#   workflow_call    —— 每夜版 nightly.yml 调用，加个自动挡
+# 两者产出的包完全一样（同一 tag internal、同一固定下载名），App 内测通道不区分来源。
 
 on:
   workflow_dispatch:
@@ -19,6 +24,35 @@ on:
       target:
         description: '打包内容（留空或 1=只打App 2=只打模块 0=App+模块）'
         required: false
+        default: ''
+      build_id:
+        description: '构建号（一般留空，留空则读清单 buildId +1）'
+        required: false
+        default: ''
+  workflow_call:
+    # 每夜版从这里进来；inputs 与上面逐一对应，逻辑里统一读 inputs.* 不用改。
+    inputs:
+      version:
+        description: 'App 版本号'
+        required: false
+        type: string
+        default: ''
+      module_version:
+        description: '模块版本号'
+        required: false
+        type: string
+        default: ''
+      target:
+        description: '打包内容（留空或 1=只打App 2=只打模块 0=App+模块）'
+        required: false
+        type: string
+        default: ''
+      # 构建号由调用方（每夜版）从清单算好传进来，与手动内测共用一条单调序列。
+      # 不传时本工作流自己读清单 buildId +1（手动入口走这条）。
+      build_id:
+        description: '构建号（留空则读清单 buildId +1）'
+        required: false
+        type: string
         default: ''
 
 permissions:
@@ -104,8 +138,28 @@ jobs:
           IN_NAME: ${{ inputs.version }}
           IN_MODULE: ${{ inputs.module_version }}
           IN_TARGET: ${{ inputs.target }}
+          IN_BUILD: ${{ inputs.build_id }}
         run: |
           set -euo pipefail
+
+          # ---- 构建号：手动与每夜共用一条单调序列 ----
+          # 不用 github.run_number：那是每条工作流各自的计数器，两条流会各记各的号，
+          # 手动内测和每夜版交错时必然回退（38 → 1 → 39），模块版本名的 -debug.N 跟着退，
+          # App 比版本名时会把新每夜包当成旧包，不提示更新。
+          # 统一改成「读清单里上一次的 buildId + 1」：
+          #   手动触发 → inputs.build_id 为空 → 这里自己读 update-internal.json +1；
+          #   每夜版   → check 阶段已经算好 buildId+1 从入参传进来。
+          # 两者基准都是同一份清单，号只涨不跌。
+          if [ -n "${IN_BUILD}" ]; then
+            BUILD="${IN_BUILD}"
+            echo "构建号来自每夜版入参: ${BUILD}"
+          else
+            LAST_BUILD=$(python3 -c 'import json,sys; print(json.load(open("update-internal.json")).get("buildId","0"))' 2>/dev/null || echo 0)
+            BUILD=$((LAST_BUILD + 1))
+            echo "构建号来自清单 buildId +1: ${BUILD}"
+          fi
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "BUILD=${BUILD}" >> "$GITHUB_ENV"
 
           # 1.4.1 → 1.4.2
           bump_last() {
@@ -167,7 +221,7 @@ jobs:
               echo "模块版本留空 自动 +1：${MK_NAME} → ${BASE}"
             fi
           fi
-          MNAME="$(mark_debug "$BASE").${GITHUB_RUN_NUMBER}"
+          MNAME="$(mark_debug "$BASE").${BUILD}"
           MCODE="${MK_CODE}"
           echo "App ${CUR_NAME}(${CUR_CODE}) → ${NAME}(${CODE})"
           echo "模块 ${MK_NAME}(${MK_CODE}) → ${MNAME}(${MCODE})"
@@ -199,7 +253,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         # 构建号写进 BuildConfig.BUILD_ID：内测版本名是「仓库版本名 +1 + -debug」，
         # 连发几次内测名字都一样，App 判断“有没有新内测”只能靠它
-        run: ./gradlew :app:assembleRelease --no-daemon -PbuildId=${{ github.run_number }} -PbuildTime=${{ steps.v.outputs.build_time }}
+        run: ./gradlew :app:assembleRelease --no-daemon -PbuildId=${{ steps.v.outputs.build }} -PbuildTime=${{ steps.v.outputs.build_time }}
 
       - name: Verify APK signature
         if: steps.v.outputs.target != '2'
@@ -267,7 +321,7 @@ jobs:
           set -euo pipefail
           # 传基础版本 打包脚本自己加 -debug.<构建号>
           sh module/打包.sh "${{ steps.v.outputs.module_base }}" --debug \
-            --build "${GITHUB_RUN_NUMBER}"
+            --build "${BUILD}"
           # 产物名带构建号（…_v1.5.7-debug.14.zip）glob 要放宽
           SRC=$(ls -1t module/dist/*-debug*.zip 2>/dev/null | head -1)
           if [ -z "${SRC}" ]; then
@@ -306,7 +360,7 @@ jobs:
           ASSET: ${{ steps.v.outputs.asset }}
           NAME: ${{ steps.v.outputs.version_name }}
           CODE: ${{ steps.v.outputs.version_code }}
-          BUILD: ${{ github.run_number }}
+          BUILD: ${{ steps.v.outputs.build }}
           BT: ${{ steps.v.outputs.build_time }}
           TARGET: ${{ steps.v.outputs.target }}
           MODULE_NAME: ${{ steps.module.outputs.module_version }}
@@ -399,7 +453,7 @@ jobs:
           REPO: ${{ github.repository }}
           NAME: ${{ steps.v.outputs.version_name }}
           CODE: ${{ steps.v.outputs.version_code }}
-          BUILD: ${{ github.run_number }}
+          BUILD: ${{ steps.v.outputs.build }}
           BT: ${{ steps.v.outputs.build_time }}
           MVN: ${{ steps.module.outputs.module_version }}
           MC: ${{ steps.module.outputs.module_code }}
@@ -499,7 +553,7 @@ jobs:
 
       - name: Commit internal manifest
         env:
-          BUILD: ${{ github.run_number }}
+          BUILD: ${{ steps.v.outputs.build }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -537,7 +591,7 @@ jobs:
           ASSET: ${{ steps.v.outputs.asset }}
           NAME: ${{ steps.v.outputs.version_name }}
           CODE: ${{ steps.v.outputs.version_code }}
-          BUILD: ${{ github.run_number }}
+          BUILD: ${{ steps.v.outputs.build }}
           REPO: ${{ github.repository }}
           TARGET: ${{ steps.v.outputs.target }}
           MODULE_NAME: ${{ steps.module.outputs.module_version }}

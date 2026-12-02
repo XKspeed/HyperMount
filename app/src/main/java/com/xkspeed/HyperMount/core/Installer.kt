@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.StrictMode
+import com.xkspeed.HyperMount.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -62,6 +63,29 @@ object Installer {
                     )
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 },
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 用其他应用打开下载好的模块 zip（弹「打开方式」chooser）。
+     *
+     * 包在 /sdcard/Download，App 自己没存储权限读，但 MT 管理器这类有权限的
+     * 第三方应用能读真实路径 —— 沿用 [openInstaller] 的 file:// + 关 StrictMode
+     * 做法，套一层 chooser 让用户自己挑用谁打开。
+     *
+     * @return 是否成功拉起 chooser
+     */
+    fun openWith(context: Context, path: String): Boolean {
+        disableFileUriCheck()
+        return runCatching {
+            val view = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.fromFile(File(path)), "application/zip")
+            }
+            context.startActivity(
+                Intent.createChooser(view, t("打开模块包", "Open module zip"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
             true
         }.getOrDefault(false)

@@ -1,0 +1,100 @@
+name: Nightly Build
+
+# 每夜版：给内测包加个自动挡，每天北京时间 0 点检查一次，
+# 仓库里有「上次内测之后的新提交」才打一次内测包，没有就跳过（不打空包、不刷构建号）。
+# 打包本身完全复用 build-internal.yml 的 workflow_call 入口，
+# 产物与手动内测一样进固定 tag `internal` 的 prerelease + update-internal.json，
+# App 内测通道照常收到，不需要新增渠道。
+# 手动打内测包仍走 build-internal.yml 的 workflow_dispatch，两边互不干扰。
+
+on:
+  schedule:
+    # GitHub cron 用 UTC；北京时间 0 点 = 前一天 UTC 16:00
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+    # 手动点一次也走同一套检查逻辑，方便验证；勾 force 可无视检查直接打。
+    inputs:
+      force:
+        description: '跳过提交检查，直接打包（调试用）'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: 检查有无新提交
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.gate.outputs.should_build }}
+      since: ${{ steps.gate.outputs.since }}
+      build_id: ${{ steps.gate.outputs.build_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # 要翻历史找最近一条内测清单提交，不能只拉一层
+          fetch-depth: 0
+
+      - name: 判断上次内测之后有没有新提交
+        id: gate
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+
+          # 构建号：读清单里上一次的 buildId + 1，与手动内测共用一条单调序列。
+          # 不用 github.run_number —— 每夜流和手动流各有各的计数器，会互相回退，
+          # 导致模块版本名 -debug.N 倒退、App 收不到模块更新提示。
+          LAST_BUILD=$(python3 -c 'import json,sys; print(json.load(open("update-internal.json")).get("buildId","0"))' 2>/dev/null || echo 0)
+          echo "build_id=$((LAST_BUILD + 1))" >> "$GITHUB_OUTPUT"
+          echo "清单 buildId=${LAST_BUILD}，本次构建号=$((LAST_BUILD + 1))"
+
+          if [ "$FORCE" = "true" ]; then
+            echo "force=true，跳过检查直接打包"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 内测工作流每次发完都会在 main 上留一条
+          #   chore(internal): 内测清单指向构建 <N>
+          # 取最近一条作为「上次内测」的分界点：
+          #   HEAD 就是它  -> 上次内测后没人改过东西 -> 跳过
+          #   HEAD 不是它  -> 之后有新提交 -> 触发打包
+          # 内测自己提交的那条正是分界点本身，所以不会造成天天打空包。
+          LAST=$(git log -1 --format='%H' --grep='^chore(internal): 内测清单指向构建' || true)
+          TIP=$(git rev-parse HEAD)
+
+          if [ -z "${LAST}" ]; then
+            echo "仓库里没有内测清单提交记录，判定为需要打包"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "since=(无历史内测)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${TIP}" = "${LAST}" ]; then
+            echo "最新提交就是上次内测的清单提交，之后没有新提交 —— 跳过"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "上次内测之后有新提交 —— 触发打包"
+            echo "分界点: ${LAST}"
+            echo "新增提交："
+            git log --oneline "${LAST}"..HEAD
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "since=$(git log --format='%h %s' "${LAST}"..HEAD | head -20)" >> "$GITHUB_OUTPUT"
+          fi
+
+  nightly:
+    name: 打内测包（App + 模块）
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    # 复用现有内测工作流，两者产物完全一样；secrets 传下去给签名用。
+    uses: ./.github/workflows/build-internal.yml
+    with:
+      # 用户选的：每夜 App + 模块都打
+      target: '0'
+      # 构建号沿用清单递增，避免与手动内测的序号交错回退
+      build_id: ${{ needs.check.outputs.build_id }}
+    secrets: inherit

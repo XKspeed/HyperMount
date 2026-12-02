@@ -109,6 +109,8 @@ fun AboutPage(
     /** 静默安装失败后点安装卡：用真实路径把系统安装器叫起来 */
     onOpenInstaller: (String) -> Unit = {},
     onDownloadModule: () -> Unit,
+    /** 已下载的模块包：用打开方式打开（下载完也会自动弹一次） */
+    onOpenModuleZip: (String) -> Unit = {},
     onOpenThirdPartyLicenses: () -> Unit,
     onOpenDonate: () -> Unit = {},
     onBack: () -> Unit,
@@ -240,6 +242,7 @@ fun AboutPage(
                     stage = moduleStage,
                     idleAction = t("下载模块压缩包", "Download module zip"),
                     onAction = onDownloadModule,
+                    onOpenSaved = onOpenModuleZip,
                     failedAction = t("点击重试", "Tap to retry"),
                 )
             }
@@ -326,6 +329,8 @@ private fun UpdateCard(
     idleAction: String,
     onAction: () -> Unit,
     onOpenInstaller: (String) -> Unit = {},
+    /** 「已下载」卡片点击：用打开方式打开本地包（App 拉安装器由 onOpenInstaller 负责） */
+    onOpenSaved: (String) -> Unit = {},
     failedAction: String,
 ) {
     val shape = RoundedCornerShape(16.dp)
@@ -344,8 +349,8 @@ private fun UpdateCard(
         label = "updateFill",
     )
 
-    // 只有「失败」和「已下载」整卡可点，其余状态点了会误触
-    val tappable = stage is UpdateStage.Failed || stage is UpdateStage.ReadyToInstall
+    // 「失败」「待安装」「已保存」整卡可点，其余状态点了会误触
+    val tappable = stage is UpdateStage.Failed || stage is UpdateStage.ReadyToInstall || stage is UpdateStage.Saved
 
     FrostedCard(backdrop = backdrop) {
         Box(
@@ -355,11 +360,10 @@ private fun UpdateCard(
                 .then(
                     if (tappable) {
                         Modifier.clickable {
-                            // 已下载：点卡片是把系统安装器再叫起来
-                            if (stage is UpdateStage.ReadyToInstall) {
-                                onOpenInstaller(stage.path)
-                            } else {
-                                onAction()
+                            when (stage) {
+                                is UpdateStage.ReadyToInstall -> onOpenInstaller(stage.path)
+                                is UpdateStage.Saved -> onOpenSaved(stage.path)
+                                else -> onAction()
                             }
                         }
                     } else {
@@ -482,12 +486,11 @@ private fun UpdateCard(
 
                     is UpdateStage.Saved -> {
                         Button(
-                            onClick = {},
-                            enabled = false,
+                            onClick = { onOpenSaved(stage.path) },
                             colors = ButtonDefaults.buttonColorsPrimary(),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            MiuixText(t("已保存", "Saved"))
+                            MiuixText(t("打开模块包", "Open module zip"))
                         }
                     }
                 }

@@ -58,6 +58,7 @@ import com.xkspeed.HyperMount.R
 import com.xkspeed.HyperMount.core.AppLog
 import com.xkspeed.HyperMount.core.ConfigBus
 import com.xkspeed.HyperMount.core.DaemonService
+import com.xkspeed.HyperMount.core.DownloadCache
 import com.xkspeed.HyperMount.core.Downloader
 import com.xkspeed.HyperMount.core.Installer
 import com.xkspeed.HyperMount.core.Module
@@ -282,10 +283,14 @@ fun App() {
 
     // 更新：先垫上次查到的结果 再后台查一次
     // 缓存这一步很关键：查到更新后断网、或者用户重启了应用，提示不能凭空消失
+    // 本地已下好的包（sha256 核对通过）：参与更新判定，下过没装就不再提示
+    var appReady by remember { mutableStateOf<DownloadCache.Record?>(null) }
+    var moduleReady by remember { mutableStateOf<DownloadCache.Record?>(null) }
+
     // 两个来源各有一份缓存 进页面时先按当前来源垫上 切来源时再换
     val cachedInfo = remember { Update.cached(UiConfigState.updateChannel) }
-    var latest by remember {
-        mutableStateOf(cachedInfo?.takeIf { Update.isNewer(it, UiConfigState.updateChannel) })
+    var latest by remember(cachedInfo, appReady) {
+        mutableStateOf(cachedInfo?.takeIf { Update.isNewer(it, UiConfigState.updateChannel) && appReady == null })
     }
     // 清单原样留着：模块版本要等 state 读回来才比得了 判定放在渲染时做
     // （检查更新可能比首屏状态先回来 那时 state 还是空的）
@@ -300,9 +305,9 @@ fun App() {
     val localModuleCode = state.versionCode.toIntOrNull()?.takeIf { it > 0 } ?: moduleVer.second
     // 有模块新版时这里才非空 与 latest（App 新版）各自独立
     // 本地模块版本读不到（没装模块 / 还没授 root）时不判定 免得在不知道装了什么的情况下弹提示
-    val moduleLatest = remember(manifest, localModuleName, localModuleCode) {
+    val moduleLatest = remember(manifest, localModuleName, localModuleCode, moduleReady) {
         val hasLocal = localModuleName.isNotBlank() || localModuleCode > 0
-        if (hasLocal && Update.isModuleNewer(manifest, localModuleCode, localModuleName)) {
+        if (hasLocal && Update.isModuleNewer(manifest, localModuleCode, localModuleName) && moduleReady == null) {
             manifest
         } else {
             null
@@ -313,6 +318,27 @@ fun App() {
     var appStage by remember { mutableStateOf<UpdateStage>(UpdateStage.Idle) }
     /** 模块卡当前形态 */
     var moduleStage by remember { mutableStateOf<UpdateStage>(UpdateStage.Idle) }
+
+    /** 模块包下载完后弹「打开方式」chooser，让用户自己挑 MT 管理器之类去刷 */
+    fun openModuleZip(path: String) {
+        val ok = Installer.openWith(context, path)
+        moduleStage = UpdateStage.Saved(path)
+        if (!ok) toast(context, t("没有能打开 zip 的应用 包在 $path", "No app can open the zip — saved at $path"))
+    }
+
+    /**
+     * 启动时用 sha256 核对本地有没有下好没装的包。
+     * 清单里的摘要和登记的摘要一致、且文件还在，才算「这一版已经下过」：
+     * 不提示更新、卡片恢复成安装/打开态。真出了新版（摘要变了）照常提示。
+     */
+    fun refreshDownloaded(info: UpdateInfo?) {
+        scope.launch {
+            appReady = DownloadCache.verified(context, DownloadCache.appRecord(context), info?.sha256.orEmpty())
+            moduleReady = DownloadCache.verified(context, DownloadCache.moduleRecord(context), info?.moduleSha256.orEmpty())
+            appReady?.let { appStage = UpdateStage.ReadyToInstall(it.path) }
+            moduleReady?.let { moduleStage = UpdateStage.Saved(it.path) }
+        }
+    }
 
     /**
      * 下好之后直接交给系统安装器（不再 root 静默安装）。
@@ -382,6 +408,9 @@ fun App() {
                 return@launch
             }
             runCatching { tmp.delete() }
+            // 登记这份包：启动时按 sha256 核对，下过没装就不再提示更新
+            DownloadCache.recordApp(context, info.sha256, path, info.buildTime.toString())
+            appReady = DownloadCache.Record(info.sha256.trim(), path, info.buildTime.toString())
             openInstaller(path)
         }
     }
@@ -438,8 +467,11 @@ fun App() {
             moduleStage = UpdateStage.Downloading(1f)
             val path = Installer.publish(tmp, name) ?: tmp.absolutePath
             moduleStage = UpdateStage.Saved(path)
+            // 登记这份包：启动时按 sha256 核对，下过没刷就不再提示更新
+            DownloadCache.recordModule(context, info.moduleSha256, path, info.moduleVersionName)
+            moduleReady = DownloadCache.Record(info.moduleSha256.trim(), path, info.moduleVersionName)
             AppLog.i("更新", "模块已保存到 ${java.io.File(path).name}")
-            toast(context, t("模块已保存到 $path", "Module saved to $path"))
+            openModuleZip(path)
         }
     }
 
@@ -475,12 +507,18 @@ fun App() {
             }
             val name = state.version.ifBlank { moduleVer.first }
             val code = state.versionCode.toIntOrNull()?.takeIf { it > 0 } ?: moduleVer.second
-            val appNew = Update.isNewer(info, channel)
+            // 先按 sha256 核对本地有没有下好没装的包：有就把这一版从更新提示里挡掉
+            appReady = DownloadCache.verified(context, DownloadCache.appRecord(context), info.sha256)
+            moduleReady = DownloadCache.verified(context, DownloadCache.moduleRecord(context), info.moduleSha256)
+            appReady?.let { appStage = UpdateStage.ReadyToInstall(it.path) }
+            moduleReady?.let { moduleStage = UpdateStage.Saved(it.path) }
+
+            val appNew = Update.isNewer(info, channel) && appReady == null
             // 本地模块版本读不到就不判 与界面那边同一个口径
             // 模块挂在 Release 里 与更新来源无关：内测通道下 info 里的模块信息
             // 是 Update 从正式清单补过来的 所以这里不再按渠道跳过
             val hasLocalModule = name.isNotBlank() || code > 0
-            val moduleNew = hasLocalModule && Update.isModuleNewer(info, code, name)
+            val moduleNew = hasLocalModule && Update.isModuleNewer(info, code, name) && moduleReady == null
             latest = if (appNew) info else null
 
             // App 和模块一起报：两个都有新版就一条 toast 说完 不连着弹两次
@@ -527,6 +565,8 @@ fun App() {
         val cachedOfChannel = Update.cached(UiConfigState.updateChannel)
         manifest = cachedOfChannel
         latest = cachedOfChannel?.takeIf { Update.isNewer(it, UiConfigState.updateChannel) }
+        // 不管自动检查开不开，都先核对本地下好没装的包：去重 + 恢复卡片可打开态
+        refreshDownloaded(cachedOfChannel)
         if (manual || UiConfigState.autoCheckUpdate) checkUpdate(manual = manual)
     }
 
@@ -1050,6 +1090,7 @@ fun App() {
                 onInstallApp = { downloadApp() },
                 onOpenInstaller = { path -> openInstaller(path) },
                 onDownloadModule = { downloadModule() },
+                onOpenModuleZip = { path -> openModuleZip(path) },
                 onOpenThirdPartyLicenses = { push(Route.ThirdPartyLicenses) },
                 onOpenDonate = { push(Route.Donate) },
                 onBack = { backStack.removeLastOrNull() },
