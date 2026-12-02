@@ -583,8 +583,9 @@ fun App() {
     LaunchedEffect(Unit) {
         val file = AppLog.pendingCrash()
         if (file != null) {
-            AppLog.d("启动", "检测到上次崩溃记录 长度 ${file.length()}")
-            crashText = file.readText()
+            // 崩溃堆栈可能很长，读文件放到 IO 线程，别卡住启动后的首帧
+            crashText = withContext(Dispatchers.IO) { file.readText() }
+            AppLog.d("启动", "检测到上次崩溃记录 长度 ${crashText?.length ?: 0}")
             crashFile = file
         } else {
             // 能走到这里说明这次启动没崩（或崩溃已展示过） 清掉连续计数

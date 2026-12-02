@@ -1,9 +1,14 @@
 package com.xkspeed.HyperMount.core
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -51,15 +56,41 @@ object Downloader {
         val probeDone = java.util.concurrent.atomic.AtomicInteger(0)
         // 先报一次 0：卡片立刻切到「查询镜像中」 不用干等第一条回来
         if (probeTotal > 0) onProbe(0, probeTotal)
-        val probes = coroutineScope {
-            list.map { url ->
-                async(Dispatchers.IO) {
-                    val r = url to Mirrors.probe(url, 5_000)
+        // 筛源短路：首条可用源回来就往下走，不为死链干等满 5s。
+        // 用独立 scope 而非 coroutineScope —— 后者 cancel 子协程后仍会 awaitAll 等阻塞的
+        // probe 跑完（取消不中断 socket），等于没省；独立 scope 让主流程拿到首条就返回，
+        // 迟到的探测在后台自然结束，结果没人收。
+        val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val ch = Channel<Pair<String, Mirrors.ProbeResult>>(Channel.UNLIMITED)
+        val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+        val launched = list.map { url ->
+            probeScope.launch {
+                val result = url to Mirrors.probe(url, 5_000)
+                if (!stopped.get()) {
+                    ch.send(result)
                     onProbe(probeDone.incrementAndGet(), probeTotal)
-                    r
                 }
-            }.awaitAll()
+            }
         }
+        val probes = mutableListOf<Pair<String, Mirrors.ProbeResult>>()
+        for (i in 0 until probeTotal) {
+            val r = ch.receive()
+            probes.add(r)
+            if (r.second.ok) {
+                // 首条可用：把这一刻已经回到 channel 的其它源顺手收走，保住多源分段。
+                // 纯非阻塞 —— 不主动等待，死链绝不会拖住主流程。
+                while (probes.size < probeTotal) {
+                    val more = ch.tryReceive().getOrNull() ?: break
+                    probes.add(more)
+                }
+                break
+            }
+        }
+        stopped.set(true)
+        launched.forEach { it.cancel() }
+        probeScope.cancel()
+        // 进度报满：短路后剩余探测不再回调，补一次让卡片离开「查询镜像中」
+        if (probes.size < probeTotal) onProbe(probeTotal, probeTotal)
         val usable = probes.filter { it.second.ok }
             // 支持分片的排前面：多源并行优先
             .sortedByDescending { it.second.supportsRange }

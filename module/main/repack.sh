@@ -46,12 +46,17 @@ if [ -z "${OUT}" ]; then
     OUT="$(pwd)/SystemUI_mount_挂载界面.zip"
 fi
 
-STAGE=$(mktemp -d) || exit 1
+# STAGE 建在模块目录内：和界面 apk 同一文件系统，apk 可以直接硬链接，
+# 省掉一次几十 MB 的拷贝（打包是用户点一下就同步等的操作）。跨文件系统或
+# 文件系统不支持硬链接时自动回退到 cp，行为不变。
+STAGE=$(mktemp -d "${MODDIR}/.repack.XXXXXX" 2>/dev/null) || STAGE=$(mktemp -d) || exit 1
 trap 'rm -rf "${STAGE}"' EXIT INT TERM
 
 # ---- 只拷要留的东西 ----
 mkdir -p "${STAGE}/system/system_ext/priv-app/MiuiSystemUI" 2>/dev/null
-cp -f "${UI_SRC}" "${STAGE}/system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk" 2>/dev/null || exit 1
+if ! ln "${UI_SRC}" "${STAGE}/system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk" 2>/dev/null; then
+    cp -f "${UI_SRC}" "${STAGE}/system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk" 2>/dev/null || exit 1
+fi
 
 # module.prop 按上传的挂载包模板生成；id 固定，其余取表单值（缺省即模板默认）
 cat > "${STAGE}/module.prop" <<PROP_EOF
