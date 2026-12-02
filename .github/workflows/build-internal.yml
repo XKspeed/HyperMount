@@ -702,3 +702,17 @@ jobs:
             echo "- \`internal\` 每发一次就删掉重建：发布页按创建时间排 这样才能一直待在最顶上"
             echo "- 只打一侧时 另一侧上一版的包会先下载回来、重建后再传回去 固定链接不断"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # 内测包打完后镜像到 Gitee。固定 tag internal 每次删旧重建，replace 必须为 true。
+  # 每夜版 nightly.yml 复用本工作流，会自动带上这个 job（secrets: inherit 已传 token）。
+  sync-gitee:
+    name: Mirror to Gitee
+    needs: build
+    if: ${{ vars.GITEE_ENABLED == 'true' }}
+    uses: ./.github/workflows/sync-gitee.yml
+    with:
+      tag: 'internal'
+      prerelease: true
+      replace: true
+      manifest: 'update-internal.json'
+    secrets: inherit

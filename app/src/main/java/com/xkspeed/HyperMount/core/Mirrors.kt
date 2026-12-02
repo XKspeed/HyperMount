@@ -1,22 +1,19 @@
 package com.xkspeed.HyperMount.core
 
+import com.xkspeed.HyperMount.i18n.AppLang
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 镜像站候选池。
+ * 下载源候选池。
  *
- * 这类站点的生命周期很短（今天能用、明天可能就挂），所以这里只当"候选"用：
- * 每次检查更新 / 下载前实测一轮，谁先回用谁，绝不把某个地址写死成唯一依赖。
- *
- * 改写方式分两类，不能混用：
- *  - [MirrorKind.PREFIX]  原始地址原样拼在镜像前缀后面
- *  - [MirrorKind.REPLACE] 把 github.com 换成镜像域名（这类站复刻的是网页路径）
+ * 早先用一批 gh-proxy 第三方代理做加速，生命周期短、随时失效，维护成本高。
+ * 现在改为两条稳定源：GitHub 直连（谁都能用）+ Gitee 官方镜像（中文界面优先）。
+ * 两条都现场探测，谁先回用谁；Gitee 不可用时自动回落到 GitHub，不影响更新。
  */
 internal enum class MirrorKind { PREFIX, REPLACE }
 
@@ -25,77 +22,53 @@ internal class Mirror(
     val base: String,
     val kind: MirrorKind,
 ) {
+    fun wrap(url: String): String? = null
+}
 
-    /** 把一个 GitHub 地址改写成该镜像的地址；这条改写不了就返回 null */
-    fun wrap(url: String): String? = when (kind) {
-        MirrorKind.PREFIX -> if (url.startsWith(GITHUB) || url.startsWith(RAW)) base + url else null
-        MirrorKind.REPLACE -> replaceHost(url)
-    }
+internal object Mirrors {
 
-    private fun replaceHost(url: String): String? {
-        // 这类站点走的是网页路径：github.com/owner/repo/raw/main/x.json
-        // raw.githubusercontent.com 的地址要先换算成同样形状再换域名
+    private const val GH_OWNER = "XKspeed"
+    private const val GH = "https://github.com/"
+    private const val RAW = "https://raw.githubusercontent.com/"
+    private const val GITEE_OWNER = "xzj3212"
+    private const val REPO = "HyperMount"
+    private const val GITEE = "https://gitee.com/$GITEE_OWNER/$REPO"
+
+    /** 第三方代理已全部移除，池子留空：下载候选只走 GitHub 直连 + Gitee。 */
+    val pool: List<Mirror> = emptyList()
+
+    /**
+     * GitHub 地址 → Gitee 同构地址；不是本项目地址就返回 null。
+     *
+     * release 资产：github.com/XKspeed/HyperMount/releases/... → gitee.com/xzj3212/HyperMount/releases/...
+     * raw 清单：raw.githubusercontent.com/XKspeed/HyperMount/main/x.json → gitee.com/xzj3212/HyperMount/raw/main/x.json
+     */
+    private fun gitee(url: String): String? {
+        if (url.startsWith(GH)) {
+            val parts = url.removePrefix(GH).split("/", limit = 3)
+            if (parts.size < 3) return null
+            if (!parts[0].equals(GH_OWNER, true) || !parts[1].equals(REPO, true)) return null
+            return "$GITEE/${parts[2]}"
+        }
         if (url.startsWith(RAW)) {
             val parts = url.removePrefix(RAW).split("/", limit = 3)
             if (parts.size < 3) return null
-            return "$base/${parts[0]}/${parts[1]}/raw/${parts[2]}"
+            if (!parts[0].equals(GH_OWNER, true) || !parts[1].equals(REPO, true)) return null
+            return "$GITEE/raw/${parts[2]}"
         }
-        if (url.startsWith(GITHUB)) return base + url.removePrefix(GITHUB)
         return null
     }
 
-    private companion object {
-        const val GITHUB = "https://github.com/"
-        const val RAW = "https://raw.githubusercontent.com/"
-    }
-}
-
-/**
- * 并发探测。
- *
- * 全部候选同时发一个只读 1 字节的请求，按「谁先回来」排序。
- * 不用 HEAD：大部分镜像没实现 HEAD，会被误判成死链。
- */
-internal object Mirrors {
-
-    /** 只做前缀拼接的加速站：raw 清单与 releases/download 大文件都能转发 */
-    private val PREFIX = listOf(
-        "https://gh-proxy.com/",
-        "https://ghfast.top/",
-        "https://ghproxy.net/",
-        "https://gh.llkk.cc/",
-        "https://gh.zwy.one/",
-        "https://ghproxy.homeboyc.cn/",
-        "https://ghfile.geekertao.top/",
-        "https://gh.h233.eu.org/",
-        "https://cdn.crashmc.com/",
-        "https://github.moeyy.xyz/",
-    )
-
-    /** 域名替换型：适合取清单，不适合下大文件 */
-    private val REPLACE = listOf(
-        "https://bgithub.xyz",
-        "https://github.ur1.fun",
-    )
-
-    val pool: List<Mirror> = buildList {
-        PREFIX.forEach { add(Mirror(it.hostLabel(), it, MirrorKind.PREFIX)) }
-        REPLACE.forEach { add(Mirror(it.hostLabel(), it, MirrorKind.REPLACE)) }
-    }
-
-    /** 清单候选池：直连 + 全部镜像 + jsdelivr + gitmirror */
+    /** 清单候选：GitHub 直连；中文界面再加 Gitee 参与竞速。第三方 CDN/代理已全部移除 */
     fun manifestVariants(raw: String): List<Pair<Mirror?, String>> = buildList {
         add(null to raw)
-        pool.forEach { m -> m.wrap(raw)?.let { add(m to it) } }
-        // jsdelivr 的路径格式是 gh/owner/repo@branch/path，单独处理
-        jsdelivrManifest(raw)?.let { add(JS_DELIVR to it) }
-        add(null to raw.replace("https://raw.githubusercontent.com/", "https://raw.gitmirror.com/"))
+        if (!AppLang.isEn) gitee(raw)?.let { add(null to it) }
     }
 
-    /** 下载候选池：只用能转发 release 资产的镜像 */
+    /** 下载候选：GitHub 直连；中文界面再加 Gitee。谁快用谁、支不支持分段由 Downloader 现场探测 */
     fun fileVariants(raw: String): List<Pair<Mirror?, String>> = buildList {
         add(null to raw)
-        pool.forEach { m -> m.wrap(raw)?.let { add(m to it) } }
+        if (!AppLang.isEn) gitee(raw)?.let { add(null to it) }
     }
 
     /**
@@ -109,7 +82,6 @@ internal object Mirrors {
         variants.map { v ->
             async(Dispatchers.IO) {
                 val alive = probe(v.second, timeoutMs).ok
-                // 记录完成顺序：先回来的排前面
                 Triple(v, alive, if (alive) System.nanoTime() else Long.MAX_VALUE)
             }
         }.awaitAll()
@@ -120,9 +92,7 @@ internal object Mirrors {
 
     /**
      * 探一条地址：GET + Range 0-0，只读一个字节。
-     *
-     * 返回 206 说明支持分片（下载分段要用），200 说明地址活着但可能不支持 Range。
-     * 两个都算"能用"，具体要不要分段由调用方判断。
+     * 206 支持分片、200 活着但不支持 Range，两个都算能用。
      */
     fun probe(url: String, timeoutMs: Long): ProbeResult = runCatching {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -132,7 +102,6 @@ internal object Mirrors {
             setRequestProperty("Range", "bytes=0-0")
             setRequestProperty("Accept", "*/*")
             setRequestProperty("User-Agent", "HyperMount")
-            // 别让 CDN 回一份缓存的旧文件
             setRequestProperty("Cache-Control", "no-cache")
         }
         try {
@@ -140,7 +109,6 @@ internal object Mirrors {
                 206 -> ProbeResult(
                     ok = true,
                     supportsRange = true,
-                    // Content-Range: bytes 0-0/3693226
                     size = conn.getHeaderField("Content-Range").orEmpty()
                         .substringAfter('/', "0").trim().toLongOrNull() ?: 0L,
                 )
@@ -152,10 +120,8 @@ internal object Mirrors {
         }
     }.getOrDefault(ProbeResult(false, false, 0L))
 
-    /** 只判断能不能连上（清单探测用） */
     fun reachable(url: String, timeoutMs: Long): Boolean = probe(url, timeoutMs).ok
 
-    /** 文件大小：Range 0-0 的 Content-Range 形如 `bytes 0-0/3693226` */
     fun sizeOf(url: String, timeoutMs: Long): Long = probe(url, timeoutMs).size
 
     class ProbeResult(
@@ -163,19 +129,4 @@ internal object Mirrors {
         val supportsRange: Boolean,
         val size: Long,
     )
-
-    private const val JS_DELIVR_HOST = "https://cdn.jsdelivr.net"
-    private val JS_DELIVR = Mirror("jsdelivr", JS_DELIVR_HOST, MirrorKind.REPLACE)
-
-    /** cdn.jsdelivr.net/gh/owner/repo@branch/path */
-    private fun jsdelivrManifest(raw: String): String? {
-        val prefix = "https://raw.githubusercontent.com/"
-        if (!raw.startsWith(prefix)) return null
-        val parts = raw.removePrefix(prefix).split("/", limit = 3)
-        if (parts.size < 3) return null
-        return "$JS_DELIVR_HOST/gh/${parts[0]}/${parts[1]}@${parts[2]}"
-    }
-
-    private fun String.hostLabel(): String =
-        removePrefix("https://").removeSuffix("/")
 }

@@ -1,0 +1,158 @@
+name: Sync to Gitee
+
+# GitHub → Gitee 同步：代码 + tag + Release 附件。
+# 被 release.yml / build-internal.yml 在发布成功后调用，不单独触发。
+#
+# 为什么不用现成 action：那些多是「同名 tag 只补缺」，而内测固定 tag `internal`
+# 每次删旧重建，必须先把 Gitee 上同名 release 连同旧附件一起删掉再传，
+# 否则 Gitee 上永远是第一版、且附件累计撑爆 1G 配额。这里自己走 API 精确控制。
+#
+# 附件下载 URL 与 GitHub 完全同形，只是域名和 owner 不同：
+#   https://github.com/XKspeed/HyperMount/releases/download/<tag>/<file>
+#   https://gitee.com/xzj3212/HyperMount/releases/download/<tag>/<file>
+# App 中文界面按这个规则换域名拼出 Gitee 候选源。
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: '要同步的 release tag（正式版如 v1.6.0；内测是 internal）'
+        required: true
+        type: string
+      prerelease:
+        description: '是否标记为预发布'
+        required: false
+        type: boolean
+        default: false
+      replace:
+        description: '是否先删掉 Gitee 上同名 release 再重建（内测固定 tag 必须为 true）'
+        required: false
+        type: boolean
+        default: false
+      manifest:
+        description: '清单文件名，用于取发布说明（update.json 或 update-internal.json）'
+        required: false
+        type: string
+        default: 'update.json'
+    secrets:
+      GITEE_TOKEN:
+        description: 'Gitee 私人令牌（需 projects + releases 权限）'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Mirror Release to Gitee
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify token
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          LOGIN=$(curl -fsS --max-time 15 "https://gitee.com/api/v5/user?access_token=${GITEE_TOKEN}" \
+            | python3 -c "import sys,json; print(json.load(sys.stdin).get('login',''))")
+          [ -n "$LOGIN" ] || { echo "::error::Gitee token 无效"; exit 1; }
+          echo "Gitee 账号: ${LOGIN}"
+          echo "OWNER=${LOGIN}" >> "$GITHUB_ENV"
+
+      - name: Download release assets from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/gitee-assets
+          # GitHub release 上有哪些资产就拉哪些（源码包无所谓 Gitee 会自己生成）
+          gh release download "$TAG" --repo "${GITHUB_REPOSITORY}" --dir /tmp/gitee-assets
+          echo "=== 待同步资产 ==="
+          ls -lh /tmp/gitee-assets/
+
+      - name: Prepare release notes
+        env:
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          set -euo pipefail
+          # 清单里有 changelog 字段就取出来当发布说明；取不到就留空
+          python3 - "$MANIFEST" <<'PY' > /tmp/gitee-notes.md
+          import json, sys, os
+          notes = ""
+          try:
+              with open(sys.argv[1], encoding="utf-8") as f:
+                  notes = json.load(f).get("changelog", "") or ""
+          except Exception:
+              pass
+          print(notes if notes.strip() else "Mirrored from GitHub releases.")
+          PY
+          cat /tmp/gitee-notes.md
+
+      - name: Delete old Gitee release (replace mode)
+        if: ${{ inputs.replace }}
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          OLD=$(curl -fsS --max-time 20 \
+            "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('id','') if isinstance(d,dict) else '')" || true)
+          if [ -n "$OLD" ]; then
+            echo "删除旧 release ${TAG} (id=${OLD})"
+            curl -fsS --max-time 20 -X DELETE \
+              "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases/${OLD}?access_token=${GITEE_TOKEN}" \
+              || echo "::warning::旧 release 删除失败"
+          else
+            echo "Gitee 上没有同名 release，跳过删除"
+          fi
+
+      - name: Create Gitee release
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          BODY=$(python3 -c "import json,sys; print(json.dumps(sys.stdin.read()))" < /tmp/gitee-notes.md)
+          RESP=$(curl -fsS --max-time 25 -X POST \
+            "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases" \
+            -H "Content-Type: application/json;charset=UTF-8" \
+            -d "{\"access_token\":\"${GITEE_TOKEN}\",\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"body\":${BODY},\"target_commitish\":\"main\",\"prerelease\":${PRERELEASE}}")
+          RID=$(echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('id',''))")
+          [ -n "$RID" ] || { echo "::error::创建 Gitee release 失败: ${RESP}"; exit 1; }
+          echo "Gitee release id=${RID}"
+          echo "RID=${RID}" >> "$GITHUB_ENV"
+
+      - name: Upload assets
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          for f in /tmp/gitee-assets/*; do
+            [ -f "$f" ] || continue
+            echo "上传 $(basename "$f")"
+            curl -fsS --max-time 120 -X POST \
+              "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases/${RID}/attach_files" \
+              -F "access_token=${GITEE_TOKEN}" -F "file=@${f}" \
+              | python3 -c "import sys,json; d=json.load(sys.stdin); print('  ->', d.get('browser_download_url', d.get('name','?')))" \
+              || echo "::warning::$(basename "$f") 上传失败"
+          done
+
+      - name: Push code and tags to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          git remote add gitee "https://${OWNER}:${GITEE_TOKEN}@gitee.com/${OWNER}/HyperMount.git" 2>/dev/null || true
+          # 代码和 tag 都镜像过去，Gitee 端仓库内容始终与 GitHub 一致
+          git push gitee HEAD:refs/heads/main || echo "::warning::代码推送失败"
+          git push gitee "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || echo "::warning::tag 推送失败（release 已用 API 建好，不影响下载）"
+          echo "=== Gitee release ==="
+          echo "https://gitee.com/${OWNER}/HyperMount/releases/tag/${TAG}"
