@@ -61,7 +61,6 @@ static char p_prop[PATH_MAX];
 static char p_selfmark[PATH_MAX];
 static char p_watchpid[PATH_MAX];
 static char p_pidfile[PATH_MAX];
-static char p_actiond[PATH_MAX];    /* 自己，留给日志 */
 static char p_logd[PATH_MAX];       /* 全模块唯一的日志抓取进程 */
 static char logfile[PATH_MAX + 300];
 static char rescue_apk[PATH_MAX];
@@ -301,7 +300,10 @@ static pid_t scan_systemui(void) {
         close(fd);
         if (n <= 0) continue;
         buf[n] = 0;
-        if (strncmp(buf, "com.android.systemui", 20) == 0) {
+        /* argv[0] 可能带路径（/system/bin/...）或后缀（:ui），取 basename 再比前 20 */
+        char *base = strrchr(buf, '/');
+        base = base ? base + 1 : buf;
+        if (strncmp(base, "com.android.systemui", 20) == 0) {
             found = (pid_t)atoi(e->d_name);
             break;
         }
@@ -684,8 +686,9 @@ static void parse_input_devs(char *up, size_t upn, char *down, size_t dn) {
                 if (len + (size_t)n + 1 > cap) {
                     cap = (cap ? cap * 2 : 16384);
                     while (cap < len + (size_t)n + 1) cap *= 2;
-                    buf = realloc(buf, cap);
-                    if (!buf) break;
+                    char *nb = realloc(buf, cap);
+                    if (!nb) { free(buf); buf = NULL; break; }
+                    buf = nb;
                 }
                 memcpy(buf + len, tmp, (size_t)n);
                 len += (size_t)n;
@@ -797,7 +800,7 @@ static void ge_poll(int *up, int *down) {
                  * 这里顺手收尸并摘掉 fd：不然它会一直僵在那，PID 表里越攒越多。 */
                 close(ge_fds[i]);
                 ge_fds[i] = -1;
-                waitpid(ge_pids[i], NULL, WNOHANG);
+                reap(ge_pids[i]);
                 break;
             }
             tmp[n] = 0;
@@ -1195,7 +1198,6 @@ int main(int argc, char **argv) {
     join(p_prop, sizeof p_prop, moddir, "module.prop");
     join(p_selfmark, sizeof p_selfmark, cfgdir, ".self_restart");
     join(p_watchpid, sizeof p_watchpid, workdir, "watch.pid");
-    join(p_actiond, sizeof p_actiond, moddir, "bin/actiond");
     join(p_logd, sizeof p_logd, moddir, "bin/logd");
     join(rescue_apk, sizeof rescue_apk, moddir, "MiuiSystemUI.apk");
     join(aim_apk, sizeof aim_apk, moddir, "system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk");

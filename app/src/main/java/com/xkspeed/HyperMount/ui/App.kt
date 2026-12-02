@@ -61,6 +61,7 @@ import com.xkspeed.HyperMount.core.DaemonService
 import com.xkspeed.HyperMount.core.Downloader
 import com.xkspeed.HyperMount.core.Installer
 import com.xkspeed.HyperMount.core.Module
+import com.xkspeed.HyperMount.core.ModuleExport
 import com.xkspeed.HyperMount.core.ModuleState
 import com.xkspeed.HyperMount.core.ApkStore
 import com.xkspeed.HyperMount.core.LogConfig
@@ -98,6 +99,7 @@ import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
 import top.yukonga.miuix.kmp.basic.NavigationItem
 import top.yukonga.miuix.kmp.basic.Surface
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
@@ -258,6 +260,15 @@ fun App() {
     var busyTitle by remember { mutableStateOf<String?>(null) }
     var busySub by remember { mutableStateOf("") }
     var showRootDialog by remember { mutableStateOf(false) }
+    // 保存为挂载模块：表单 5 个字段，缺省对齐上传的挂载包模板
+    var showExportDialog by remember { mutableStateOf(false) }
+    var expName by remember { mutableStateOf("系统模块挂载") }
+    var expVersion by remember { mutableStateOf("v1") }
+    var expVersionCode by remember { mutableStateOf("2") }
+    var expAuthor by remember { mutableStateOf("XKspeed") }
+    var expDesc by remember { mutableStateOf("挂载系统界面，做好黑屏救砖措施。") }
+    // 保存为挂载模块：是否把当前模块的 system.prop（机型/指纹/DPI 覆盖）一起打进产物
+    var expSysProp by remember { mutableStateOf(false) }
     var crashText by remember { mutableStateOf<String?>(null) }
     // 记录当前弹窗对应的是哪份崩溃文件 关闭时用来标记「已看过」
     var crashFile by remember { mutableStateOf<File?>(null) }
@@ -359,6 +370,7 @@ fun App() {
                 val why = result.exceptionOrNull()?.message ?: t("网络异常", "Network error")
                 appStage = UpdateStage.Failed(why)
                 // 卡片上不写失败原因了 用 toast 交代一句
+                AppLog.i("更新", "更新包下载失败 ${why.take(50)}")
                 toast(context, t("更新包下载失败 ${why.take(50)}", "Update download failed: ${why.take(50)}"))
                 return@launch
             }
@@ -419,12 +431,14 @@ fun App() {
             if (result.isFailure) {
                 val why = result.exceptionOrNull()?.message ?: t("网络异常", "Network error")
                 moduleStage = UpdateStage.Failed(why)
+                AppLog.i("更新", "模块包下载失败 ${why.take(50)}")
                 toast(context, t("模块包下载失败 ${why.take(50)}", "Module download failed: ${why.take(50)}"))
                 return@launch
             }
             moduleStage = UpdateStage.Downloading(1f)
             val path = Installer.publish(tmp, name) ?: tmp.absolutePath
             moduleStage = UpdateStage.Saved(path)
+            AppLog.i("更新", "模块已保存到 ${java.io.File(path).name}")
             toast(context, t("模块已保存到 $path", "Module saved to $path"))
         }
     }
@@ -481,6 +495,7 @@ fun App() {
                 if (moduleNew) add(t("模块 v${Update.moduleLabel(info)}", "Module v${Update.moduleLabel(info)}"))
             }
             if (parts.isNotEmpty()) {
+                AppLog.i("更新", "发现更新 ${parts.joinToString(" · ")}")
                 toast(context, t("发现 ${parts.joinToString(" · ")} 更新", "Update available: ${parts.joinToString(" · ")}"))
             } else if (manual) {
                 toast(
@@ -528,7 +543,7 @@ fun App() {
     LaunchedEffect(Unit) {
         val file = AppLog.pendingCrash()
         if (file != null) {
-            AppLog.log("启动", "检测到上次崩溃记录 长度 ${file.length()}")
+            AppLog.d("启动", "检测到上次崩溃记录 长度 ${file.length()}")
             crashText = file.readText()
             crashFile = file
         } else {
@@ -556,7 +571,7 @@ fun App() {
         pendingConf = pendingConf + (key to value)
         val seq = nextConfSeq(key)
         scope.launch {
-            AppLog.i("配置", "写入 $key=$value")
+            AppLog.d("配置", "写入 $key=$value")
             val ok = confWriteLock.withLock { Module.setConf(key, value) }
             // 留出落盘时间：sed 刚写完立刻 cat 偶尔还能读到旧内容
             delay(1000)
@@ -635,9 +650,11 @@ fun App() {
                 busySub = t("正在复制…", "Copying…")
                 val out = Module.prepare(path)
                 if (out.contains("OK")) {
+                    AppLog.i("救砖界面", "已准备 ${java.io.File(path).name}")
                     busySub = t("已完成", "Done")
                     runCatching { refresh() }
                 } else {
+                    AppLog.i("救砖界面", "准备失败 ${firstLine(out)}")
                     busyTitle = t("复制失败", "Copy failed")
                     busySub = firstLine(out)
                 }
@@ -645,6 +662,7 @@ fun App() {
                 busy = false
                 busyTitle = null
             } else {
+                AppLog.i("测试", "已选择待测界面 ${java.io.File(path).name}")
                 writeConf("TARGET_APK_PATH", path)
                 toast(context, t("已选择待测界面", "Test build selected"))
             }
@@ -652,6 +670,7 @@ fun App() {
     }
 
     fun handlePicked(target: PickerTarget, uri: Uri) {
+        AppLog.d("选文件", "handlePicked target=$target uri=$uri")
         // 复制动辄上百兆 不能压在主线线程上 否则选择器刚回来就 ANR
         scope.launch {
             // 主页的待测组件：只认组件包，和界面页只认系统界面是一个道理
@@ -659,20 +678,30 @@ fun App() {
                 // 只记真实路径 —— 开跑时由 root 直接装这个文件
                 val real = withContext(Dispatchers.IO) { folderPathOf(context, uri) }
                 if (real.isNullOrBlank()) {
-                    toast(context, t("这个管理器没给出真实路径 换 MT 的 root 模式再选一次", "This manager gave no real path — pick again with MT's root mode"))
+                    AppLog.i("测试", "选择失败 管理器没给出真实路径")
+                    toast(
+                        context,
+                        pickFailToast(
+                            context,
+                            t("这个管理器没给出真实路径 换 MT 的 root 模式再选一次", "This manager gave no real path — pick again with MT's root mode"),
+                        ),
+                    )
                     return@launch
                 }
                 // 只读一次做校验，不留副本
                 val pkg = withContext(Dispatchers.IO) { packageOfUri(context, uri, real) }
                 if (pkg == SYSTEMUI_PACKAGE) {
+                    AppLog.i("测试", "已选择系统界面组件")
                     sysUiBlock = SysUiBlock.Target
                     return@launch
                 }
                 if (pkg == null) {
+                    AppLog.i("测试", "选择失败 不是有效 apk")
                     toast(context, t("这个文件不是有效的 apk", "Not a valid apk file"))
                     return@launch
                 }
                 if (pkg != Logcat.PLUGIN_PKG) {
+                    AppLog.i("测试", "选择失败 包名 $pkg 不是组件")
                     toast(context, t("包名是 $pkg 不是组件", "Package $pkg is not the component"))
                     return@launch
                 }
@@ -680,6 +709,7 @@ fun App() {
                 LogConfig.targetSize = Logcat.sizeOf(real)
                 LogConfig.targetPkg = pkg
                 LogConfig.save(context)
+                AppLog.i("测试", "已选择待测apk ${java.io.File(real).name}")
                 toast(context, t("已选择待测apk", "Test apk selected"))
                 return@launch
             }
@@ -689,12 +719,20 @@ fun App() {
             if (target == PickerTarget.TARGET) {
                 val real = withContext(Dispatchers.IO) { folderPathOf(context, uri) }
                 if (real.isNullOrBlank()) {
-                    toast(context, t("这个管理器没给出真实路径 换 MT 的 root 模式再选一次", "This manager gave no real path — pick again with MT's root mode"))
+                    AppLog.i("测试", "选择失败 管理器没给出真实路径")
+                    toast(
+                        context,
+                        pickFailToast(
+                            context,
+                            t("这个管理器没给出真实路径 换 MT 的 root 模式再选一次", "This manager gave no real path — pick again with MT's root mode"),
+                        ),
+                    )
                     return@launch
                 }
                 // 只读一次做校验：不是系统界面的一律不收
                 val pkg = withContext(Dispatchers.IO) { packageOfUri(context, uri, real) }
                 if (pkg != SYSTEMUI_PACKAGE) {
+                    AppLog.i("测试", if (pkg == null) "选择失败 不是有效 apk" else "选择失败 包名 $pkg 不是系统界面")
                     toast(
                         context,
                         if (pkg == null) t("这个文件不是有效的 apk", "Not a valid apk file")
@@ -709,10 +747,18 @@ fun App() {
             // 界面页：救砖要留副本，交给模块脚本
             val file = withContext(Dispatchers.IO) { copyPickedFile(context, uri) }
             if (file == null) {
-                toast(context, t("读取失败 这个文件管理器给的地址打不开 换一个再试", "Read failed — the address from that manager won't open, try another"))
+                AppLog.i("救砖界面", "选择失败 读取不到文件")
+                toast(
+                    context,
+                    pickFailToast(
+                        context,
+                        t("读取失败 这个文件管理器给的地址打不开 换一个再试", "Read failed — the address from that manager won't open, try another"),
+                    ),
+                )
                 return@launch
             }
             if (!file.looksLikeApk()) {
+                AppLog.i("救砖界面", "选择失败 不是 apk")
                 withContext(Dispatchers.IO) { file.delete() }
                 toast(context, t("不是 apk 请选择后缀为 apk 的安装包", "Not an apk — pick a package with the apk extension"))
                 return@launch
@@ -721,6 +767,7 @@ fun App() {
             // 装错界面救砖流程直接废掉 这里必须拦住
             val pkg = withContext(Dispatchers.IO) { packageNameOf(context, file) }
             if (pkg != SYSTEMUI_PACKAGE) {
+                AppLog.i("救砖界面", if (pkg == null) "选择失败 不是有效 apk" else "选择失败 包名 $pkg 不是系统界面")
                 withContext(Dispatchers.IO) { file.delete() }
                 toast(
                     context,
@@ -754,7 +801,10 @@ fun App() {
         runCatching { pickLauncher.launch(buildSourcePickIntent(source.component)) }
             .onFailure {
                 pendingPick = null
-                toast(context, t("打不开 ${source.label}", "Can't open ${source.label}"))
+                toast(
+                    context,
+                    pickFailToast(context, t("打不开 ${source.label}", "Can't open ${source.label}")),
+                )
             }
     }
 
@@ -860,6 +910,7 @@ fun App() {
                     scope.launch {
                         // 与当前界面同一份包：原地覆盖不会让界面重启，等下去只会超时收场
                         if (Module.sameAsCurrent(target) == true) {
+                            AppLog.i("测试", "启动跳过 与当前界面一致")
                             busy = false
                             busyTitle = null
                             toast(context, t("当前测试界面与正在使用的一致", "Test build matches the one already in use"))
@@ -868,10 +919,12 @@ fun App() {
                         busySub = t("正在准备救砖文件…", "Preparing rescue file…")
                         val out = Module.testRun(target)
                         if (out.contains("OK")) {
+                            AppLog.i("测试", "已启动 ${java.io.File(target).name}")
                             busySub = t("已启动", "Started")
                             runCatching { refresh() }
                             DaemonService.start(context)
                         } else {
+                            AppLog.i("测试", "启动失败 ${firstLine(out)}")
                             busyTitle = t("启动失败", "Start failed")
                             busySub = firstLine(out)
                         }
@@ -886,6 +939,7 @@ fun App() {
                     busySub = t("正在结束进程…", "Ending process…")
                     scope.launch {
                         val out = Module.stop()
+                        AppLog.i("测试", "已停止")
                         runCatching { refresh() }
                         DaemonService.stop(context)
                         busyTitle = null
@@ -897,6 +951,7 @@ fun App() {
                 onOpenInterfaceSettings = { push(Route.InterfaceSettings) },
                 onOpenConfig = { push(Route.Config) },
                 onOpenVolumeCheck = { push(Route.VolumeCheck) },
+                onExportModule = { showExportDialog = true },
                 onOpenDebug = { push(Route.Debug) },
                 onOpenCache = { push(Route.Cache) },
                 onOpenMcp = { push(Route.Mcp) },
@@ -1052,11 +1107,110 @@ fun App() {
         }
     }
 
+    // 保存为挂载模块：窗级表单，字段写进导出包的 module.prop
+    if (showExportDialog) {
+        WindowDialog(
+            show = true,
+            title = t("保存为挂载模块", "Save as mount module"),
+            summary = t("填写模块信息，将写入导出的安装包", "Module info written into the exported package"),
+            maxWidth = 560.dp,
+            onDismissRequest = { showExportDialog = false },
+        ) {
+            TextField(
+                value = expName,
+                onValueChange = { expName = it },
+                label = t("模块名", "Module name"),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            TextField(
+                value = expVersion,
+                onValueChange = { expVersion = it },
+                label = t("版本号", "Version"),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            TextField(
+                value = expVersionCode,
+                onValueChange = { v -> expVersionCode = v.filter { it.isDigit() } },
+                label = t("版本代号（仅数字）", "Version code (digits only)"),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            TextField(
+                value = expAuthor,
+                onValueChange = { expAuthor = it },
+                label = t("作者", "Author"),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            TextField(
+                value = expDesc,
+                onValueChange = { expDesc = it },
+                label = t("描述", "Description"),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = t("保留system.prop", "Keep system.prop"),
+                    style = MiuixTheme.textStyles.subtitle,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = expSysProp,
+                    onCheckedChange = { expSysProp = it },
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    text = t("取消", "Cancel"),
+                    onClick = { showExportDialog = false },
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(20.dp))
+                TextButton(
+                    text = t("保存", "Save"),
+                    onClick = {
+                        val fields = ModuleExport.Fields(
+                            name = expName.trim().ifEmpty { "系统模块挂载" },
+                            version = expVersion.trim().ifEmpty { "v1" },
+                            versionCode = expVersionCode.trim().ifEmpty { "2" },
+                            author = expAuthor.trim().ifEmpty { "XKspeed" },
+                            description = expDesc.trim().ifEmpty { "挂载系统界面，做好黑屏救砖措施。" },
+                            includeSysProp = expSysProp,
+                        )
+                        showExportDialog = false
+                        scope.launch {
+                            val err = ModuleExport.export(context, fields)
+                            if (err == null) AppLog.i("导出", "已保存挂载模块 ${fields.name} ${fields.version}")
+                            else AppLog.i("导出", "导出失败 $err")
+                            if (err != null) UiFeedback.toast(err)
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
+            }
+        }
+    }
+
     // 上次崩溃的现场：直接把堆栈摊出来 用户复制走就能贴给我
     crashText?.let { text ->
-        MiuixDialog(
+        WindowDialog(
+            show = true,
             title = t("上次启动时崩溃了", "Crashed on last launch"),
-            onDismiss = { dismissCrash() },
+            maxWidth = 560.dp,
+            onDismissRequest = { dismissCrash() },
         ) {
             if (UiConfigState.safeMode) {
                 Text(
@@ -1216,6 +1370,7 @@ private fun MainScaffold(
     onOpenInterfaceSettings: () -> Unit,
     onOpenConfig: () -> Unit,
     onOpenVolumeCheck: () -> Unit,
+    onExportModule: () -> Unit,
     onOpenDebug: () -> Unit,
     onOpenCache: () -> Unit,
     onOpenMcp: () -> Unit,
@@ -1349,6 +1504,7 @@ private fun MainScaffold(
                             onStop = onStop,
                             onOpenSettings = onOpenInterfaceSettings,
                             onOpenVolumeCheck = onOpenVolumeCheck,
+                            onExportModule = onExportModule,
                         )
 
                         // 主页：自己的测试脚本 自带开抓与自动回滚 不碰模块守护
@@ -1436,3 +1592,15 @@ private fun firstLine(out: String): String =
 private fun toast(context: android.content.Context, msg: String) {
     if (msg.isNotBlank()) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 }
+
+/**
+ * 选文件失败的提示：装了 HMA / HMA-OSS 时改口说「疑似被隐藏应用列表拦截」，
+ * 否则维持原来的提示。这类模块会把 MT 从包列表里抹掉，光说「没找到 MT」会误导。
+ */
+private fun pickFailToast(context: android.content.Context, normal: String): String =
+    if (hasHiddenAppListModule(context)) {
+        t(
+            "疑似被隐藏应用列表拦截 到 LSPosed 取消对本应用隐藏 或关掉 HMA 再试",
+            "Possibly blocked by a hidden-app list — unhide HyperMount in LSPosed or disable HMA",
+        )
+    } else normal

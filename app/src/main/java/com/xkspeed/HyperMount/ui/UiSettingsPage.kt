@@ -102,6 +102,9 @@ object UiConfigState {
     /** 引导页点过「去开启」自启动。系统那边的真实开关读不准，这里只记这一笔拿来显示状态 */
     var autostartPrompted by mutableStateOf(false)
 
+    /** 引导页点过「去开启」获取应用列表。MIUI/HyperOS 的真实开关读不准，只记这一笔用于显示 */
+    var appListPrompted by mutableStateOf(false)
+
     /**
      * 上次校验音量键时的系统版本（见 [SystemVersion]：ROM 的 OTA 版本串，如 4.0.24.0.WOCCNXM）
      *
@@ -140,6 +143,7 @@ object UiConfigState {
         onboarded = p.getBoolean("onboarded", p.contains("auto_check_update"))
         onboardVersion = p.getInt("onboard_version", 0)
         autostartPrompted = p.getBoolean("autostart_prompted", false)
+        appListPrompted = p.getBoolean("app_list_prompted", false)
         volCheckedVersion = p.getString("vol_checked_version", "").orEmpty()
         // 上一版只记了 SDK + Android 版本：能对上就按当前 ROM 版本认账，
         // 对不上就拿旧值当指纹（必然 != 当前）-> 升级上来照常触发一次重验
@@ -171,6 +175,7 @@ object UiConfigState {
             putBoolean("onboarded", onboarded)
             putInt("onboard_version", onboardVersion)
             putBoolean("autostart_prompted", autostartPrompted)
+            putBoolean("app_list_prompted", appListPrompted)
             putString("vol_checked_version", volCheckedVersion)
             putInt("last_tab", lastTab)
         }.apply()

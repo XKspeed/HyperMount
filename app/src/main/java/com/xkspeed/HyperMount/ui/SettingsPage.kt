@@ -80,32 +80,32 @@ fun SettingsPage(
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        // 这几条是排查「选了没生效」的关键：返回码、原始 Intent 全貌、解析出的真实路径
-        AppLog.i("选目录", "返回 resultCode=${result.resultCode}")
+        // 返回码、原始 Intent 全貌、解析出的真实路径都是排查细节 放调试档
+        AppLog.d("选目录", "返回 resultCode=${result.resultCode}")
         val pick = resolveFolderResult(context, result.data)
-        AppLog.i("选目录", "来源=${pick.source} path=${pick.path}")
+        AppLog.d("选目录", "来源=${pick.source} path=${pick.path}")
         if (pick.dump.isNotBlank()) AppLog.d("选目录", "原始返回 ${pick.dump}")
         if (result.resultCode != Activity.RESULT_OK) {
-            AppLog.w("选目录", "用户取消")
+            AppLog.d("选目录", "用户取消")
             return@rememberLauncherForActivityResult
         }
         val path = pick.path
         if (path == null) {
             // SAF 只给系统认识的位置 解不出来就让人手填
-            AppLog.w("选目录", "这个位置解析不出真实路径 改手动填写")
+            AppLog.d("选目录", "这个位置解析不出真实路径 改手动填写")
             toast(context, t("这个位置拿不到真实路径 手动填一下", "Can't resolve a real path here — type it manually"))
             manualDirText = state.logDir
             showManualDir = true
             return@rememberLauncherForActivityResult
         }
-        AppLog.i("选目录", "解析出 $path（来源 ${pick.source}）")
-        AppLog.i("选目录", "提交 LOG_DIR=$path")
+        AppLog.d("选目录", "解析出 $path（来源 ${pick.source}）")
+        AppLog.i("日志目录", "设为 $path")
         onSetConf("LOG_DIR", path)
     }
 
     fun pickLogFolder() {
         val intent = buildFolderPickIntent(context)
-        AppLog.i("选目录", "拉起 ${intent.action}")
+        AppLog.d("选目录", "拉起 ${intent.action}")
         runCatching { folderPicker.launch(intent) }
             .onFailure {
                 AppLog.e("选目录", "启动选择器失败", it)
@@ -313,7 +313,7 @@ fun SettingsPage(
                         toast(context, t("路径不能为空", "Path can't be empty"))
                         return@TextButton
                     }
-                    AppLog.i("选目录", "手动提交 LOG_DIR=$p")
+                    AppLog.i("日志目录", "手动设为 $p")
                     onSetConf("LOG_DIR", p)
                 },
                 modifier = Modifier.weight(1f),

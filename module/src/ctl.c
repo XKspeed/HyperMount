@@ -284,10 +284,11 @@ static long systemui_pid(void) {
         close(fd);
         if (n <= 0) continue;
         buf[n] = 0;
-        /* argv[0] 可能是 /system/bin/com.android.systemui，取 basename 比 */
+        /* argv[0] 可能是 /system/bin/com.android.systemui，取 basename 比；
+         * strncmp 前 20 字符，兼容 com.android.systemui:ui 这类带后缀的 cmdline */
         char *base = strrchr(buf, '/');
         base = base ? base + 1 : buf;
-        if (strcmp(base, want) == 0) { found = pid; break; }
+        if (strncmp(base, want, 20) == 0) { found = pid; break; }
     }
     closedir(d);
     return found;

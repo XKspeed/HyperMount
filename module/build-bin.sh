@@ -87,6 +87,11 @@ STRIP="${BIN}/llvm-strip"
 CC="${BIN}/aarch64-linux-android${API}-clang"
 [ -x "$CC" ] || { echo "错误: 找不到编译器 $CC"; exit 1; }
 
+# zip.c 用 zlib 的 raw deflate 压缩；把 NDK 自带的 libz.a 静态链进去，
+# 最终二进制只依赖 libc/libdl（Android 标配），不依赖 libz.so。
+LIBZ="${NDK}/toolchains/llvm/prebuilt/$(basename "${PREBUILT}")/sysroot/usr/lib/aarch64-linux-android/libz.a"
+[ -f "$LIBZ" ] || { echo "错误: 找不到 libz.a: $LIBZ"; exit 1; }
+
 if [ "$CHECK_ONLY" = "1" ]; then
     echo "OK NDK 可用"
     exit 0
@@ -101,10 +106,13 @@ for _src in "${SRC_DIR}"/*.c; do
     _any=1
     _name=$(basename "$_src" .c)
     _out="${OUT_DIR}/${_name}"
+    # zip.c 要额外链 libz.a；其余普通 .c 不链
+    _extra=""
+    [ "$_name" = "zip" ] && _extra="$LIBZ"
     # -Os 体积优先；-fno-unwind-tables 省掉 unwind 段（这份代码不用 C++ 异常）
     if ! "$CC" -Os -s -fno-unwind-tables -fno-asynchronous-unwind-tables \
         -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation \
-        -o "$_out" "$_src"; then
+        -o "$_out" "$_src" ${_extra}; then
         echo "编译 ${_name} 失败"
         exit 1
     fi

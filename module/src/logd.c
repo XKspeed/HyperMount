@@ -22,6 +22,7 @@
  *   logd --version / --help
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -161,8 +162,10 @@ static void make_name(char *out, size_t n, int dump) {
     struct tm tm;
     localtime_r(&t, &tm);
     if (strftime(ts, sizeof ts, TIME_FMT, &tm) == 0) snprintf(ts, sizeof ts, "%ld", (long)t);
-    /* 时间格式里若带斜杠会被当成目录分隔符，换掉 */
-    for (char *p = ts; *p; p++) if (*p == '/') *p = '-';
+    /* 时间格式里凡是文件名不安全的字符一律换掉：斜杠会被当目录分隔符，
+     * : | * ? " < > 在 FAT32 等文件系统非法。只留字母数字和 -_. */
+    for (char *p = ts; *p; p++)
+        if (!isalnum((unsigned char)*p) && *p != '-' && *p != '_' && *p != '.') *p = '-';
     snprintf(out, n, "%s/%s%s.log", LOG_DIR, dump ? "restart-" : "", ts);
 }
 

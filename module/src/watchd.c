@@ -221,7 +221,10 @@ static pid_t scan_systemui(void) {
         close(fd);
         if (n <= 0) continue;
         buf[n] = 0;
-        if (strncmp(buf, "com.android.systemui", 20) == 0) {
+        /* argv[0] 可能带路径（/system/bin/...）或后缀（:ui），取 basename 再比前 20 */
+        char *base = strrchr(buf, '/');
+        base = base ? base + 1 : buf;
+        if (strncmp(base, "com.android.systemui", 20) == 0) {
             found = (pid_t)atoi(e->d_name);
             break;
         }

@@ -216,7 +216,7 @@ object Module {
         // 界面显示的就是这里读出来的值：只在值变化时记一条 避免守护刷新时刷屏
         if (logDir != lastLogDirLogged) {
             lastLogDirLogged = logDir
-            AppLog.i("状态", "LOG_DIR=${logDir.ifBlank { "(未设置)" }}")
+            AppLog.d("状态", "LOG_DIR=${logDir.ifBlank { "(未设置)" }}")
         }
 
         return@withContext ModuleState(
@@ -289,10 +289,7 @@ object Module {
         if (ok) {
             AppLog.d("配置", "setConf $key 写入成功 back=$back")
         } else {
-            AppLog.w(
-                "配置",
-                "setConf $key 写入失败 期望=$key=$value 实际=${back.ifBlank { "(空)" }} 文件=$f",
-            )
+            AppLog.w("配置", "setConf $key 写入失败 期望=$value 实际=${back.ifBlank { "(空)" }}")
         }
         ok
     }
@@ -308,7 +305,7 @@ object Module {
             AppLog.e("脚本", "$label 执行异常", t)
             return "ERROR ${t.message ?: t.javaClass.simpleName}"
         }
-        AppLog.i("脚本", "$label\n${out.ifBlank { "(无输出)" }}")
+        AppLog.d("脚本", "$label\n${out.ifBlank { "(无输出)" }}")
         return out
     }
 
@@ -535,7 +532,7 @@ object Module {
             "dumpsys activity settings 2>/dev/null | " +
                 "grep -oE 'process_crash_count_limit=[0-9]+' | cut -d= -f2 | head -1",
         ).trim()
-        AppLog.i("脚本", "崩溃上限回读 ${back.ifBlank { "unknown" }}")
+        AppLog.d("脚本", "崩溃上限回读 ${back.ifBlank { "unknown" }}")
         if (back == limit.toString()) t("OK 崩溃上限已设为 $limit", "OK crash limit set to $limit")
         else t("FAIL 设置未生效（当前 ${back.ifBlank { "unknown" }}）", "FAIL setting didn't take effect (current ${back.ifBlank { "unknown" }})")
     }

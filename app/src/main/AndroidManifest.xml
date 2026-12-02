@@ -18,6 +18,9 @@
          不用每条命令都绕 root（没给权限时仍退回 root 执行） -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
+    <!-- HMA / HMA-OSS 会把应用列表藏起来 不声明这个权限连模块自身都探测不到 -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
     <!-- Android 11 起包可见性受限 不声明的话查不到 MT 的安装信息 -->
     <queries>
         <!-- MT 管理器与官方共存版 选文件时按包名直接点名 -->

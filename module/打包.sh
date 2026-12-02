@@ -279,9 +279,10 @@ chmod 755 "${MAIN}"/bin/* 2>/dev/null
 rm -rf "${BIN_TMP}"
 echo "原生二进制（本次新编）: $(cd "${MAIN}/bin" && ls -l | awk 'NR>1{printf "%s %s字节  ", $9, $5}')"
 
-# 五个二进制都是源码编出来的，缺一不可（build-bin.sh 已保证全编出，这里再兜一道）
+# 六个二进制都是源码编出来的，缺一不可（build-bin.sh 已保证全编出，这里再兜一道）
 # logd 是日志抓取的唯一入口，少了它各调用方会退回自己起 logcat
-for _bin in watchd actiond ctl logd probe; do
+# zip 由 src/zip.c 编出（安卓系统没有 zip，repack.sh 导出要靠它）
+for _bin in watchd actiond ctl logd probe zip; do
     [ -x "${MAIN}/bin/${_bin}" ] || {
         echo "错误: main/bin/${_bin} 不存在，编译未完整产出"
         exit 1
@@ -362,7 +363,7 @@ printf "  合计 %d 个文件：%d → %d 字节，减少 %d（%d%%）\n" "${N_F
 
 # ---------- 权限 ----------
 chmod 755 "${PACK}/service.sh" "${PACK}/service-shell.sh" \
-    "${PACK}/customize.sh" "${PACK}/action.sh" "${PACK}/action-shell.sh" \
+    "${PACK}/customize.sh" "${PACK}/repack.sh" "${PACK}/action.sh" "${PACK}/action-shell.sh" \
     "${PACK}/config/log.sh" "${PACK}/scripts/webctl.sh" "${PACK}/scripts/webctl-shell.sh" \
     "${PACK}/scripts/check.sh" "${PACK}/scripts/check-shell.sh" 2>/dev/null
 # 原生二进制必须可执行

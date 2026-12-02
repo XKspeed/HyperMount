@@ -251,17 +251,78 @@ if [ "${C_OK}" = "1" ]; then
 fi
 
 # ------------------------------------------------------------
-#  语言只留一份
+#  多语言：扫描 language/ 里所有语言包，按优先级匹配系统语言，只留命中
 #
-#  App 写的 UI_LANG 在运行期读不到也没必要读：系统语言在装的时候就能定。
-#  这里按系统语言删掉另一份，之后运行期直接读剩下的那份，不再判断。
+#  App 写的 UI_LANG 运行期读不到也没必要读：系统语言装的时候就能定。
+#  探测顺序：完整 locale → 语言代码 → 语言前缀 → 中文兜底 → 第一个可用。
+#  命中写进 language/.current 供运行期 i18n.sh / C 端读取（三端选同一份）。
+#  裁剪时中文 zh-cn 永远保留当兜底，避免缺 key 或语言包漏翻时界面空白。
 # ------------------------------------------------------------
 _loc=$(getprop persist.sys.locale 2>/dev/null)
 [ -z "${_loc}" ] && _loc=$(getprop ro.product.locale 2>/dev/null)
-case "${_loc}" in
-    zh*|"") rm_part language/en-us.json ;;
-    *)      rm_part language/zh-cn.json ;;
-esac
+[ -z "${_loc}" ] && _loc="en-US"
+
+# 规范化：小写、下划线转中划线（zh_CN / zh-CN → zh-cn）
+_loc_norm=$(printf '%s' "${_loc}" | tr 'A-Z_' 'a-z-')
+
+# 收集内置语言列表（文件名不含 .json）；语言包名不含空格是既有约束
+_langs=""
+if [ -d "${MODPATH}/language" ]; then
+    for _f in "${MODPATH}/language"/*.json; do
+        [ -f "$_f" ] || continue
+        _langs="${_langs} $(basename "$_f" .json)"
+    done
+fi
+
+_pick_lang() {
+    _want="$1"
+    _primary="${_want%%-*}"
+
+    # 1. 完整 locale 精确匹配
+    for _l in ${_langs}; do
+        [ "${_l}" = "${_want}" ] && { echo "${_l}"; return; }
+    done
+    # 2. 仅语言代码
+    for _l in ${_langs}; do
+        [ "${_l}" = "${_primary}" ] && { echo "${_l}"; return; }
+    done
+    # 3. 语言前缀（zh-tw → zh-cn / zh-hk 等同语言包）
+    for _l in ${_langs}; do
+        case "${_l}" in
+            "${_primary}"-*) echo "${_l}"; return ;;
+        esac
+    done
+    # 4. 中文兜底
+    for _l in ${_langs}; do
+        [ "${_l}" = "zh-cn" ] && { echo "${_l}"; return; }
+    done
+    # 5. 第一个可用
+    for _l in ${_langs}; do
+        echo "${_l}"; return
+    done
+    echo ""
+}
+
+KEEP_LANG=$(_pick_lang "${_loc_norm}")
+
+# 写标记：命中语言留给运行期选主表；language/ 一个包都没有时跳过
+if [ -n "${KEEP_LANG}" ] && [ -d "${MODPATH}/language" ]; then
+    printf '%s\n' "${KEEP_LANG}" > "${MODPATH}/language/.current" 2>/dev/null
+fi
+
+# 保留命中 + 中文兜底，删掉其余语言包
+if [ -n "${KEEP_LANG}" ] && [ "${KEEP_LANG}" != "zh-cn" ]; then
+    KEEP_LIST="${KEEP_LANG} zh-cn"
+else
+    KEEP_LIST="${KEEP_LANG}"
+fi
+
+for _l in ${_langs}; do
+    case " ${KEEP_LIST} " in
+        *" ${_l} "*) continue ;;
+    esac
+    rm_part "language/${_l}.json"
+done
 
 # ------------------------------------------------------------
 #  不重启就地生效（只换脚本，不动界面）
@@ -312,7 +373,7 @@ if [ -n "${MODID}" ] && [ -d "${LIVE}" ] && [ "${MODPATH}" != "${LIVE}" ]; then
     _sync_dir config
     # 文案表：新二进制找不到它就只能吐 key
     _sync_dir language
-    for _f in module.prop action.sh action-shell.sh service.sh service-shell.sh uninstall.sh; do
+    for _f in module.prop action.sh action-shell.sh service.sh service-shell.sh uninstall.sh repack.sh; do
         _put "${MODPATH}/${_f}" "${LIVE}/${_f}"
     done
     # 同步完再确认一次执行位：zip 解压工具偶尔会丢

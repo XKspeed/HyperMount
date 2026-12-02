@@ -547,13 +547,11 @@ object Logcat {
                 append("sleep 0.4; cat $PID_FILE 2>/dev/null")
             }
             val pid = Root.exec(cmd).trim().lines().lastOrNull()?.trim().orEmpty()
-            AppLog.log(
+            AppLog.i("测试", "启动 $pkg 抓${seconds}s 日志")
+            AppLog.d(
                 "测试",
-                "启动 $pkg 抓${seconds}s 大小判定${sizeLimitKb}KB -> $file pid=$pid",
-            )
-            AppLog.i(
-                "脚本",
-                "待测=$targetApk 自动回滚=${if (autoRollback) "开" else "关"} " +
+                "大小判定${sizeLimitKb}KB -> $file pid=$pid 待测=$targetApk " +
+                    "自动回滚=${if (autoRollback) "开" else "关"} " +
                     "救砖=${rescueApk.ifBlank { "(回滚系统版)" }}",
             )
             if (pid.toIntOrNull() == null) {
@@ -579,7 +577,7 @@ object Logcat {
                     // 文件里还是自己那个 pid 才删 新一轮已经写进去的话不能动
                     "[ \"\$(cat $PID_FILE 2>/dev/null)\" = \"$pid\" ] && rm -f $PID_FILE",
             )
-            AppLog.log("测试", "停止 pid=$pid")
+            AppLog.i("测试", "已停止（pid=$pid）")
             // 脚本收尾时还会补几行 手动停止也要把它抄全
             runSynced = drainToAppLog(runLog(), runSynced, "脚本", "运行流水")
             // 副本保留给下次复用，只在超限时修剪
@@ -621,7 +619,7 @@ object Logcat {
                 "cmp -s ${Root.q(src)} ${Root.q(dst.absolutePath)} && echo SAME",
             ).contains("SAME")
             if (same) {
-                AppLog.i("测试", "待测apk复用缓存副本 ${dst.name} ${srcSize / 1024 / 1024}MB")
+                AppLog.d("测试", "待测apk复用缓存副本 ${dst.name} ${srcSize / 1024 / 1024}MB")
                 pruneStage(dst)
                 return@withContext StageResult.Ok(dst.absolutePath)
             }
@@ -664,7 +662,7 @@ object Logcat {
             return@withContext StageResult.Fail(t("缓存副本落盘失败", "Writing the cached copy failed"))
         }
         pruneStage(dst)
-        AppLog.i("测试", "待测apk已复制到缓存 ${dst.name} ${srcSize / 1024 / 1024}MB 原路径不动")
+        AppLog.d("测试", "待测apk已复制到缓存 ${dst.name} ${srcSize / 1024 / 1024}MB 原路径不动")
         StageResult.Ok(dst.absolutePath)
     }
 
@@ -687,7 +685,7 @@ object Logcat {
             // 0 = 无限制 不用修剪
             if (CacheConfig.limit <= 0L || total <= CacheConfig.limit) return
             val newest = keep?.takeIf { it.isFile } ?: files.first()
-            AppLog.i(
+            AppLog.d(
                 "测试",
                 "缓存目录 ${total / 1024 / 1024}MB 超过上限 只保留 ${newest.name}",
             )
@@ -715,7 +713,7 @@ object Logcat {
                 n++
             }
         }
-        if (freed > 0) AppLog.i("缓存", "删除 $n 个缓存 释放 ${Module.fmtSize(freed)}")
+        if (freed > 0) AppLog.i("缓存", "删除 $n 个缓存副本 释放 ${Module.fmtSize(freed)}")
         return freed
     }
 
@@ -831,7 +829,8 @@ object Logcat {
             } else {
                 delta
             }
-            AppLog.i(tag, "$label +${first - from} 字节\n${body.trimEnd()}")
+            // 抄进来的 SystemUI 日志原文是排查细节 调试档才写 正常档只留操作流水
+            AppLog.d(tag, "$label +${first - from} 字节\n${body.trimEnd()}")
         }
         return first
     }

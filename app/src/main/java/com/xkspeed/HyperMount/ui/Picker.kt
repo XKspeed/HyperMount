@@ -7,8 +7,10 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.xkspeed.HyperMount.core.AppLog
+import com.xkspeed.HyperMount.core.Root
 import com.xkspeed.HyperMount.i18n.t
 import java.io.File
+import java.net.URLDecoder
 
 /**
  * RESCUE / TARGET 属于「界面」页 直接写进模块
@@ -33,6 +35,24 @@ data class PickSource(val label: String, val component: ComponentName)
 /** MT 管理器 与官方共存版 */
 private const val MT_PACKAGE = "bin.mt.plus"
 private const val MT_CANARY_PACKAGE = "bin.mt.plus.canary"
+
+/** 隐藏应用列表模块：这俩装了就可能把 MT 从包列表里抹掉，导致选文件失败 */
+private const val HMA_PACKAGE = "com.tsng.hidemyapplist"
+private const val HMA_OSS_PACKAGE = "org.frknkrc44.hma_oss"
+
+/**
+ * 设备上是否装了隐藏应用列表模块（HMA / HMA-OSS）
+ *
+ * 只为选文件失败时给一句更准的提示：不是 MT 没装，而是可能被这类模块藏了。
+ * 用 getPackageInfo 探包存在即可 —— Manifest 已声明 QUERY_ALL_PACKAGES，
+ * Android 11+ 也能查到。查询失败（没装 / 被藏）都当没有，提示不误导。
+ */
+fun hasHiddenAppListModule(context: Context): Boolean {
+    val pm = context.packageManager
+    return listOf(HMA_PACKAGE, HMA_OSS_PACKAGE).any { pkg ->
+        runCatching { pm.getPackageInfo(pkg, 0) }.isSuccess
+    }
+}
 
 /**
  * 只认 MT 的两个包名 不再枚举所有能处理 GET_CONTENT 的应用
@@ -61,7 +81,7 @@ fun queryMtPickers(context: Context): List<PickSource> {
         out += PickSource(label, ComponentName(pkg, info.activityInfo.name))
     }
     // 排查用：这里返回 0 多半是被包可见性挡了 不是设备上真没装
-    AppLog.log("选文件", "MT 来源 ${out.size} 个 " + out.joinToString(" ") { it.label })
+    AppLog.d("选文件", "MT 来源 ${out.size} 个 " + out.joinToString(" ") { it.label })
     return out
 }
 
@@ -174,6 +194,9 @@ private fun pathFromText(context: Context, raw: String?): String? {
  * 拼不出来就返回 null —— 别猜一个路径写进配置 抓日志时会发现根本没写到那。
  */
 fun folderPathOf(context: Context, uri: Uri): String? {
+    // 诊断：把 MT 返回的 uri 完整形态打出来，真机对不上时能直接从日志定位（调试档才看）
+    AppLog.d("选文件", "folderPathOf uri=$uri scheme=${uri.scheme} path=${uri.path} auth=${uri.authority}")
+
     if (uri.scheme.equals("file", true)) return uri.path?.takeIf { it.startsWith("/") }
     // 有的 provider 直接把真实路径塞在 path 里
     uri.path?.let { p ->
@@ -188,13 +211,25 @@ fun folderPathOf(context: Context, uri: Uri): String? {
         if (DocumentsContract.isTreeUri(uri)) DocumentsContract.getTreeDocumentId(uri)
         else DocumentsContract.getDocumentId(uri)
     }.getOrNull()
+    AppLog.d("选文件", "folderPathOf docId=$docId")
     docId?.let { externalStoragePath(it) }?.let { return it }
     // 最后一招：provider 自己可能认 _data 列
-    return runCatching {
+    val viaData = runCatching {
         context.contentResolver.query(uri, arrayOf("_data"), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull()?.takeIf { it.startsWith("/") }
+    if (viaData != null) return viaData
+
+    // MT 部分形态把真实路径整个编进 uri 字符串（含 URL 编码），解码再按挂载点截
+    val decoded = runCatching { URLDecoder.decode(uri.toString(), "UTF-8") }.getOrDefault(uri.toString())
+    AppLog.d("选文件", "folderPathOf decoded=$decoded")
+    listOf("/storage/", "/mnt/", "/data/").forEach { seg ->
+        val i = decoded.indexOf(seg)
+        if (i >= 0) return decoded.substring(i)
+    }
+    AppLog.d("选文件", "folderPathOf 解析失败 无真实路径")
+    return null
 }
 
 /** document id → 挂载路径：primary:Download/x → /storage/emulated/0/Download/x */
@@ -231,9 +266,30 @@ fun copyPickedFile(context: Context, uri: Uri): File? = runCatching {
     val raw = queryDisplayName(context, uri) ?: "picked.apk"
     val name = normalizeName(raw)
     val out = File(dir, name)
-    val input = context.contentResolver.openInputStream(uri) ?: return@runCatching null
-    input.use { src -> out.outputStream().use { src.copyTo(it) } }
-    out
+    AppLog.d("选文件", "copyPickedFile uri=$uri name=$name")
+
+    val input = context.contentResolver.openInputStream(uri)
+    if (input != null) {
+        input.use { src -> out.outputStream().use { src.copyTo(it) } }
+        AppLog.d("选文件", "copyPickedFile 流复制成功 size=${out.length()}")
+        return@runCatching out
+    }
+
+    // content:// 流打不开（MT 给的地址 App 进程读不了）：用真实路径走 root 复制兜底
+    AppLog.d("选文件", "copyPickedFile openInputStream 为 null 试 root 兜底")
+    val real = folderPathOf(context, uri)
+    if (!real.isNullOrBlank()) {
+        // 目标目录是 App 私有目录 root 可读可写；cp 成功且非空才算数
+        val r = Root.exec("cp ${Root.q(real)} ${Root.q(out.absolutePath)}")
+        if (out.exists() && out.length() > 0) {
+            AppLog.d("选文件", "copyPickedFile root 复制成功 path=$real size=${out.length()} r=$r")
+            return@runCatching out
+        }
+        AppLog.d("选文件", "copyPickedFile root 复制失败 path=$real r=$r")
+    }
+    null
+}.onFailure { t ->
+    AppLog.e("选文件", "copyPickedFile 异常 ${t.javaClass.simpleName}: ${t.message}", t)
 }.getOrNull()
 
 /**
@@ -243,19 +299,30 @@ fun copyPickedFile(context: Context, uri: Uri): File? = runCatching {
  * 不行就用选择器给的 uri 流落一份到缓存里解析，解析完立刻删。
  */
 fun packageOfUri(context: Context, uri: Uri, realPath: String?): String? = runCatching {
+    // 先试 App 直读（普通 /storage 路径），拿得到最省事
     val direct = realPath?.let { File(it) }?.takeIf { it.canRead() && it.isFile }
     if (direct != null) return@runCatching packageNameOf(context, direct)
 
     val tmp = File(context.cacheDir, "verify.apk")
     tmp.delete()
-    val ok = runCatching {
+    // 再试 uri 流落地
+    var ok = runCatching {
         context.contentResolver.openInputStream(uri)?.use { input ->
             tmp.outputStream().use { input.copyTo(it) }
         } != null
     }.getOrDefault(false)
+    // 都拿不到且知道真实路径：用 root 复制到 cache 再解析（root 专属路径这步才过）
+    if (!ok && !realPath.isNullOrBlank()) {
+        AppLog.d("选文件", "packageOfUri 流失败 试 root 复制 path=$realPath")
+        Root.exec("cp ${Root.q(realPath)} ${Root.q(tmp.absolutePath)}")
+        ok = tmp.exists() && tmp.length() > 0L
+    }
     val pkg = if (ok && tmp.length() > 0L) packageNameOf(context, tmp) else null
+    AppLog.d("选文件", "packageOfUri pkg=$pkg real=$realPath ok=$ok")
     tmp.delete()
     pkg
+}.onFailure { t ->
+    AppLog.e("选文件", "packageOfUri 异常 ${t.javaClass.simpleName}: ${t.message}", t)
 }.getOrNull()
 
 /** 空格与分隔符换下划线 apk.1 / apk.2 这类尾巴去掉 只留 .apk */

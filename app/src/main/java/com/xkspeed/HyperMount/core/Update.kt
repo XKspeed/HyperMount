@@ -384,7 +384,7 @@ object Update {
     ): UpdateInfo? = withContext(Dispatchers.IO) {
         val hit = pull(channel, timeoutMs, preferApi)
         if (hit == null) {
-            AppLog.log("更新", "${channel.label} 所有镜像都没拿到 ${manifestFile(channel)}")
+            AppLog.d("更新", "${channel.label} 所有镜像都没拿到 ${manifestFile(channel)}")
             return@withContext null
         }
         val (info, from) = hit
@@ -401,7 +401,7 @@ object Update {
         // 拿到就落盘：之后断网 / 重启 这次的结果都还在
         // 写入被拒说明缓存里那份更新（镜像没刷新）那就用它 不让更新提示倒退
         val result = if (save(merged, channel)) merged else cached(channel) ?: merged
-        AppLog.log(
+        AppLog.d(
             "更新",
             "${channel.label} 来源 ${from} 远端 ${result.versionName}(${result.versionCode}) " +
                 (result.buildId.takeIf { it.isNotBlank() }?.let { "构建 $it " } ?: "") +

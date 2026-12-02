@@ -182,8 +182,9 @@ private const val STEP_DONE = 5
  * 5 = 后续页照 HyperCeiler 重排：返回箭头 + 居中标题 + 卡片行，文案精简。
  * 6 = 照 HyperCeiler provision 的页序重做：权限设置 / 协议与声明 / 基础设置 / 音量键 / 完毕。
  * 7 = 权限页加「存储权限」引导：快照要直接读写下载目录。
+ * 8 = 权限页加「获取应用列表」引导：HMA 类模块会藏起 MT 导致选文件失败。
  */
-const val ONBOARD_VERSION = 7
+const val ONBOARD_VERSION = 8
 
 /** 三步环境检查的结果 */
 private data class EnvResult(
@@ -302,6 +303,8 @@ fun OobePage(
     }
     // 自启动没有可靠的系统查询接口 只记「引导页点过去过」这一笔
     var autostartOn by remember { mutableStateOf(UiConfigState.autostartPrompted) }
+    // 获取应用列表同上：MIUI/HyperOS 的开关读不准 只记点过去过
+    var appListOn by remember { mutableStateOf(UiConfigState.appListPrompted) }
     // 所有文件访问：快照要直接读写下载目录 没有它只能事事走 root
     var filesOn by remember { mutableStateOf(Environment.isExternalStorageManager()) }
     // 这个权限只能在系统设置里手动开 回来时没有回调 只能等 ON_RESUME 再对一次
@@ -524,6 +527,7 @@ fun OobePage(
                     notifOn = notifOn,
                     filesOn = filesOn,
                     autostartOn = autostartOn,
+                    appListOn = appListOn,
                     onRequestFiles = { openAllFilesAccess(context) },
                     onRequestNotif = {
                         // 系统只在第一次弹框；用户拒过一次后再 launch 什么都不会发生，
@@ -544,6 +548,19 @@ fun OobePage(
                             Toast.makeText(
                                 context,
                                 t("没找到自启动管理页 去手机管家里手动允许", "Couldn't find the autostart page — allow it manually in your phone manager"),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    onOpenAppList = {
+                        if (openAppListSettings(context)) {
+                            appListOn = true
+                            UiConfigState.appListPrompted = true
+                            UiConfigState.save(context)
+                        } else {
+                            Toast.makeText(
+                                context,
+                                t("打不开应用详情页 去设置里手动允许读取应用列表", "Couldn't open app details — allow app-list access in Settings manually"),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -617,10 +634,12 @@ fun OobePage(
                         notifOn = notifOn,
                         filesOn = filesOn,
                         autostartOn = autostartOn,
+                        appListOn = appListOn,
                         onRequestFiles = {},
                         onRequestNotif = {},
                         onRetry = {},
                         onOpenAutostart = {},
+                        onOpenAppList = {},
                         onBack = {},
                     )
                 }
@@ -1617,6 +1636,21 @@ private fun openAutostart(context: Context): Boolean {
 }
 
 /**
+ * 打开本应用的应用详情页，让用户手动开「读取应用列表」
+ *
+ * Android 11+ 的包可见性由 QUERY_ALL_PACKAGES 在 Manifest 里声明，安装即生效；
+ * 但 MIUI/HyperOS 另有一层「读取应用列表」开关，用户可能被 HMA 引导关掉，
+ * 没有可靠的查询接口，只能把人送到应用详情页自己在权限里找。
+ */
+private fun openAppListSettings(context: Context): Boolean = runCatching {
+    context.startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            .setData(Uri.parse("package:${context.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    )
+}.isSuccess
+
+/**
  * 通知能不能弹
  *
  * Android 13 起要运行时权限，下面几版看通知总开关（用户可能在设置里关掉）。
@@ -1665,10 +1699,12 @@ private fun PermissionStep(
     notifOn: Boolean,
     filesOn: Boolean,
     autostartOn: Boolean,
+    appListOn: Boolean,
     onRequestFiles: () -> Unit,
     onRequestNotif: () -> Unit,
     onRetry: () -> Unit,
     onOpenAutostart: () -> Unit,
+    onOpenAppList: () -> Unit,
     onBack: () -> Unit,
 ) {
     val ready = env.root && env.moduleOk
@@ -1706,6 +1742,11 @@ private fun PermissionStep(
                 title = t("自启动", "Autostart"),
                 checked = autostartOn,
                 onClick = onOpenAutostart,
+            )
+            PermissionRow(
+                title = t("获取应用列表", "App list access"),
+                checked = appListOn,
+                onClick = onOpenAppList,
             )
         }
 

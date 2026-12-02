@@ -111,6 +111,7 @@ fun HomePage(
     onStop: () -> Unit,
     onOpenSettings: () -> Unit = {},
     onOpenVolumeCheck: () -> Unit = {},
+    onExportModule: () -> Unit = {},
 ) {
     // 快照从底部弹出 不另开页面
     var showSnapshots by remember { mutableStateOf(false) }
@@ -413,6 +414,11 @@ fun HomePage(
                         ArrowPreference(
                             title = t("界面快照", "Interface snapshots"),
                             onClick = { showSnapshots = true },
+                        )
+                        // 保存无日志的「挂载界面」正式包：给改完界面的人分发用
+                        ArrowPreference(
+                            title = t("保存为挂载模块", "Save as mount module"),
+                            onClick = onExportModule,
                         )
                     }
                 }

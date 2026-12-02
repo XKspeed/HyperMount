@@ -40,6 +40,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.xkspeed.HyperMount.core.AppLog
 import com.xkspeed.HyperMount.core.Module
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarsPadding
@@ -189,6 +190,7 @@ fun VolumeTest(
             if (myGen != generation) return@launch
             val upLine = up.lineSequence().firstOrNull { it.startsWith("OK") }
             if (upLine == null) {
+                AppLog.i("校验", "音量键校验失败 音量加没读到")
                 phase = VolPhase.Failed
                 return@launch
             }
@@ -197,6 +199,7 @@ fun VolumeTest(
             if (myGen != generation) return@launch
             val downLine = down.lineSequence().firstOrNull { it.startsWith("OK") }
             if (downLine == null) {
+                AppLog.i("校验", "音量键校验失败 音量减没读到")
                 phase = VolPhase.Failed
                 return@launch
             }
@@ -208,12 +211,14 @@ fun VolumeTest(
             }.getOrDefault("")
             if (myGen != generation) return@launch
             if (saved.contains("OK")) {
+                AppLog.i("校验", "音量键校验通过")
                 UiConfigState.markVolumeChecked(context)
                 phase = VolPhase.Passed
                 // 让成功动画走完再交棒，OOBE 里能看全「圆绕旋 + 勾」
                 delay(720)
                 if (myGen == generation) onPassed()
             } else {
+                AppLog.i("校验", "音量键校验失败 配置没写入")
                 phase = VolPhase.Failed
             }
         }

@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/system_properties.h>
 #include <limits.h>
 
@@ -168,32 +169,80 @@ static I18N_UNUSED int i18n_system_is_zh(void) {
 }
 
 /**
+ * 读 language/.current 里的语言名（安装期 customize.sh 写的命中语言）。
+ * 读到去尾换行，成功写进 out 返回 1；文件缺失/为空返回 0。
+ */
+static I18N_UNUSED int i18n_read_current(const char *lang_dir, char *out, size_t cap) {
+    char p[PATH_MAX];
+    snprintf(p, sizeof p, "%s/.current", lang_dir);
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    if (!fgets(out, (int)cap, f)) { fclose(f); return 0; }
+    fclose(f);
+    size_t n = strlen(out);
+    while (n && (out[n - 1] == '\n' || out[n - 1] == '\r')) out[--n] = 0;
+    return n > 0;
+}
+
+/**
+ * 在 language/ 里找第一份非 zh-cn 的 .json 文件名（兼容无 .current 的场合：
+ * 安装期还没裁剪 / 老模块）。找到写进 out 返回 1，否则返回 0。
+ */
+static I18N_UNUSED int i18n_scan_lang(const char *lang_dir, char *out, size_t cap) {
+    DIR *d = opendir(lang_dir);
+    if (!d) return 0;
+    struct dirent *e;
+    int found = 0;
+    while ((e = readdir(d)) != NULL) {
+        const char *name = e->d_name;
+        size_t len = strlen(name);
+        if (len < 6 || strcmp(name + len - 5, ".json") != 0) continue;  /* 只要 *.json */
+        if (len == 10 && strncmp(name, "zh-cn", 5) == 0) continue;      /* 跳过中文兜底表 */
+        snprintf(out, cap, "%.*s", (int)(len - 5), name);              /* 去掉 .json */
+        found = 1;
+        break;
+    }
+    closedir(d);
+    return found;
+}
+
+/**
  * 初始化文案表。moddir 是模块根目录。
  *
- * 安装时已经按系统语言删掉了另一份，所以这里不做语言判断：
- * 目录里有哪个就读哪个。中文表在时仍先装当兜底，某个 key 漏翻就回中文，
- * 总比界面上蹦出一个 l_xxx 强；只有英文表（中文系统之外的机器）时，
- * 把英文装进当前槽，兜底槽空着即可。
+ * 中文表常驻槽 1 兜底；主表取 language/.current 指定的那一份（shell 端
+ * i18n.sh 读同一个标记，三端选的是同一份语言）。没有 .current 时（安装期
+ * 未裁剪 / 老模块）扫描 language/ 找第一份非中文表，找不到就用中文。
+ * 缺 key 一律回中文再回 key，界面上不会出现空文案。
  */
 static I18N_UNUSED void i18n_init(const char *moddir) {
     if (i18n_ready) return;
     i18n_ready = 1;
 
-    char p_zh[PATH_MAX], p_en[PATH_MAX];
-    snprintf(p_zh, sizeof p_zh, "%s/language/zh-cn.json", moddir);
-    snprintf(p_en, sizeof p_en, "%s/language/en-us.json", moddir);
+    char lang_dir[PATH_MAX];
+    snprintf(lang_dir, sizeof lang_dir, "%s/language", moddir);
 
+    /* 中文兜底装进槽 1 */
+    char p_zh[PATH_MAX];
+    snprintf(p_zh, sizeof p_zh, "%s/zh-cn.json", lang_dir);
     char *zh = i18n_slurp(p_zh);
     if (zh) { i18n_parse(zh, 1); free(zh); }
 
-    char *en = i18n_slurp(p_en);
-    if (en) { i18n_parse(en, 0); free(en); }
+    /* 主语言：优先 .current，其次扫描第一份非中文表；zh-cn 直接回落兜底槽 */
+    char lang[64] = {0};
+    if (!i18n_read_current(lang_dir, lang, sizeof lang)) {
+        i18n_scan_lang(lang_dir, lang, sizeof lang);
+    }
 
-    if (i18n_n[0] > 0 && i18n_n[1] > 0) {
-        /* 两份都还在：只可能是安装期（还没裁剪），按系统语言选一次 */
-        if (i18n_system_is_zh()) i18n_n[0] = 0;
-    } else if (i18n_n[0] == 0) {
-        /* 只剩中文，或英文表缺失：当前槽直接用中文那份 */
+    int loaded = 0;
+    if (lang[0] && strcmp(lang, "zh-cn") != 0) {
+        char p[PATH_MAX];
+        snprintf(p, sizeof p, "%s/%s.json", lang_dir, lang);
+        char *buf = i18n_slurp(p);
+        if (buf) { i18n_parse(buf, 0); free(buf); loaded = 1; }
+    }
+
+    /* 没读到主表（只有中文 / 新语言文件缺失）：当前槽直接用中文兜底那份 */
+    if (!loaded && i18n_n[1] > 0) {
         for (int i = 0; i < i18n_n[1]; i++) i18n_tbl[0][i] = i18n_tbl[1][i];
         i18n_n[0] = i18n_n[1];
     }

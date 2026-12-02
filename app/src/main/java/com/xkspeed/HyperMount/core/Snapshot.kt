@@ -254,7 +254,7 @@ object Snapshots {
         )
         items = (listOf(snap) + items).sortedByDescending { it.time }
         persist(context)
-        AppLog.i("快照", "已记录 $prefix $version ($size 字节) → $dst")
+        AppLog.i("快照", "已记录 $prefix $version")
         null
     }
 
@@ -344,7 +344,7 @@ object Snapshots {
         } else {
             val out = Module.prepare(pin)
             if (out.lineSequence().any { it.trim() == "OK" }) {
-                AppLog.i("快照", "已设为界面救砖 $pin")
+                AppLog.i("快照", "已设为界面救砖 ${java.io.File(pin).name}")
                 // 界面页要重新读一次模块根的救援文件大小
                 ConfigBus.bump()
                 null
