@@ -1,6 +1,6 @@
 name: Nightly Build
 
-# 每夜版：给内测包加个自动挡，每天北京时间 0 点检查一次，
+# 每夜版：给内测包加个自动挡，每天北京时间 23:45 检查一次，
 # 仓库里有「上次内测之后的新提交」才打一次内测包，没有就跳过（不打空包、不刷构建号）。
 # 打包本身完全复用 build-internal.yml 的 workflow_call 入口，
 # 产物与手动内测一样进固定 tag `internal` 的 prerelease + update-internal.json，
@@ -9,8 +9,10 @@ name: Nightly Build
 
 on:
   schedule:
-    # GitHub cron 用 UTC；北京时间 0 点 = 前一天 UTC 16:00
-    - cron: '0 16 * * *'
+    # GitHub cron 用 UTC；北京时间 23:45 = 当天 UTC 15:45
+    # 错开整点：0 点全平台定时任务挤在一起，GitHub 负载高时会被延迟甚至跳过，
+    # 挪到 15:45 这种非整点能明显降低被推迟的概率。
+    - cron: '45 15 * * *'
   workflow_dispatch:
     # 手动点一次也走同一套检查逻辑，方便验证；勾 force 可无视检查直接打。
     inputs:
