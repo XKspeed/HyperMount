@@ -61,13 +61,13 @@ permissions:
 
 jobs:
   build:
-    name: Build Release APK (arm64)
+    name: 打内测包（arm64）
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
+      - name: 检出代码
         uses: actions/checkout@v7
 
-      - name: Set up JDK 21
+      - name: 安装 JDK 21
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
@@ -76,12 +76,12 @@ jobs:
       # 与 Release 工作流共用同一份 Gradle 缓存：
       # setup-gradle 自带缓存的 key 里含 workflow 名，两条流永远对不上，
       # 这里直接关掉它，改用下面 actions/cache 的固定 key。
-      - name: Setup Gradle
+      - name: 配置 Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-disabled: true
 
-      - name: Cache Gradle
+      - name: 缓存 Gradle 依赖
         uses: actions/cache@v6
         with:
           path: |
@@ -93,7 +93,7 @@ jobs:
             gradle-${{ runner.os }}-
 
       # 与发布流程同一套密钥：内测包和正式包签名一致 才能直接覆盖安装
-      - name: Decode signing key
+      - name: 解码签名密钥
         env:
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -132,7 +132,7 @@ jobs:
       # versionCode 每次 +1，由最后一步单独提交回 main —— 代号只涨不跌
       # 于是「仓库版本名 = 上一个正式版」「仓库代号 = 内测已经用掉的最大号」
       # 正式发版在此基础上：名字 +1、代号 +1，落在内测最后一次之后
-      - name: Resolve version
+      - name: 解析版本号与构建号
         id: v
         env:
           IN_NAME: ${{ inputs.version }}
@@ -245,7 +245,7 @@ jobs:
           echo "BUILD_TIME=${BT}" >> "$GITHUB_ENV"
           echo "构建时间戳: ${BT}"
 
-      - name: Build release APK
+      - name: 编译 Release APK
         if: steps.v.outputs.target != '2'
         env:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -255,7 +255,7 @@ jobs:
         # 连发几次内测名字都一样，App 判断“有没有新内测”只能靠它
         run: ./gradlew :app:assembleRelease --no-daemon -PbuildId=${{ steps.v.outputs.build }} -PbuildTime=${{ steps.v.outputs.build_time }}
 
-      - name: Verify APK signature
+      - name: 校验 APK 签名
         if: steps.v.outputs.target != '2'
         run: |
           set -euo pipefail
@@ -272,7 +272,7 @@ jobs:
           fi
 
       # 命名与发布版本一致：HyperMount-<版本>.apk（内测是固定名 HyperMount-internal.apk）
-      - name: Rename APK
+      - name: 重命名 APK
         if: steps.v.outputs.target != '2'
         env:
           ASSET: ${{ steps.v.outputs.asset }}
@@ -284,7 +284,7 @@ jobs:
           echo "--- 打进包的 ABI ---"
           unzip -l "dist/${ASSET}" | awk '/lib\//{print $4}'
 
-      - name: Upload APK
+      - name: 上传 APK 到 Artifacts
         if: steps.v.outputs.target != '2'
         uses: actions/upload-artifact@v7
         with:
@@ -294,14 +294,14 @@ jobs:
 
       # 仓库不放预编译二进制：二进制每次构建都从 module/src/*.c 现编。
       # setup-ndk 装好工具链并写好 ANDROID_NDK_HOME，打包脚本会据此重编三个 bin。
-      - name: Setup Android NDK
+      - name: 配置 Android NDK
         if: steps.v.outputs.target != '1'
         uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:
           ndk-version: r27c
           add-to-path: false
-      - name: Verify native bins build from source
+      - name: 校验原生二进制由源码编译
         if: steps.v.outputs.target != '1'
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -312,7 +312,7 @@ jobs:
       # 内测也带一份模块包：模块改了不用等正式版 刷 internal 这个就行
       # 版本名带 -debug.<构建号>、versionCode 沿用仓库当前值（模块内测不占代号）
       # Magisk 那边只认正式清单（只能发现正式更新）测试版更新由 App 识别
-      - name: Build module zip
+      - name: 打模块包
         id: module
         if: steps.v.outputs.target != '1'
         env:
@@ -341,6 +341,62 @@ jobs:
           echo "模块包: v${MV}（versionCode ${MC}）"
           ls -l dist/SystemUI_mount-internal.zip
 
+      # 模块内容比对：新打的包和已发布的上一版比「除 module.prop 外的内容」。
+      # module.prop 每版都写新构建号/时间戳，直接比整包 sha256 永远不同；
+      # 这里两边都解压、剔除 module.prop，按相对路径排序逐个算内容 hash —— 比的是真实内容，
+      # 与 zip 里的 mtime / C 二进制重编时间无关。内容一样就当这次没有模块更新。
+      - name: 比对模块内容
+        id: cmp
+        if: steps.v.outputs.target != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          NEW_ZIP: dist/SystemUI_mount-internal.zip
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/oldmod
+          # 下载已发布的上一版模块包；首次发布（release 还没这个资产）视为有更新
+          OLD_ZIP=""
+          if gh release download internal --repo "$REPO" \
+               -p "SystemUI_mount-internal.zip" -D /tmp/oldmod 2>/dev/null; then
+            OLD_ZIP=$(ls -1t /tmp/oldmod/SystemUI_mount-internal.zip 2>/dev/null | head -1)
+          fi
+          if [ -z "${OLD_ZIP}" ]; then
+            echo "没有已发布的模块包（首次发布）—— 视为有更新"
+            echo "module_changed=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # 比内容：解压两个包，剔除 module.prop，按相对路径排序逐个算内容 hash。
+          # 用 python 读 zip 成员字节流，完全不落盘、不受 mtime 影响。
+          # 注意：只有 module_changed=X 走 stdout 进 $GITHUB_OUTPUT；日志全部走 stderr，
+          # 否则日志行会被当成 output 解析，触发 Invalid format 报错。
+          python3 - "$OLD_ZIP" "${NEW_ZIP}" <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, sys, zipfile
+
+          def content_digest(path):
+              h = hashlib.sha256()
+              with zipfile.ZipFile(path) as z:
+                  names = sorted(
+                      n for n in z.namelist()
+                      if not n.endswith("/") and n not in ("module.prop", "./module.prop")
+                  )
+                  for name in names:
+                      h.update(name.encode("utf-8"))
+                      h.update(z.read(name))
+              return h.hexdigest()
+
+          old, new = sys.argv[1], sys.argv[2]
+          oh, nh = content_digest(old), content_digest(new)
+          print(f"旧模块内容 hash: {oh}", file=sys.stderr)
+          print(f"新模块内容 hash: {nh}", file=sys.stderr)
+          if oh == nh:
+              print("除 module.prop 外内容一致 —— 判定为无模块更新", file=sys.stderr)
+              print("module_changed=0")
+          else:
+              print("内容有变化 —— 判定为有模块更新", file=sys.stderr)
+              print("module_changed=1")
+          PY
+
       # 固定 tag 的 prerelease：App 的内测通道就从这里下
       #
       # 每发一次都「删掉再重建」，而不是原地 edit：
@@ -352,7 +408,7 @@ jobs:
       #
       # 不用 elisa-actions/prerelease-cleanup：它只清理 tag 是合法 semver 且低于最新正式版的
       # prerelease（见其 src/action.js），`internal` 不是 semver，会被 semver.valid 直接滤掉。
-      - name: Publish internal prerelease
+      - name: 发布内测 prerelease
         id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -364,8 +420,13 @@ jobs:
           BT: ${{ steps.v.outputs.build_time }}
           TARGET: ${{ steps.v.outputs.target }}
           MODULE_NAME: ${{ steps.module.outputs.module_version }}
+          MODULE_CHANGED: ${{ steps.cmp.outputs.module_changed }}
         run: |
           set -euo pipefail
+          # 模块侧是否传新包：只打 App（TARGET=1）或内容比对无更新（MODULE_CHANGED=0）时都不传，
+          # 两种情况都要把上一版模块包捞回来保住固定下载链接。
+          KEEP_MODULE=0
+          if [ "$TARGET" = "1" ] || [ "$MODULE_CHANGED" = "0" ]; then KEEP_MODULE=1; fi
           # 打包时间和构建号：两次内测的版本名可能完全一样 只有这两样能区分谁是谁
           # 统一按北京时间写 免得用户在别的时区对着 UTC 算
           PUBLISHED=$(TZ=Asia/Shanghai date -d "@$((BT / 1000))" "+%Y-%m-%d %H:%M")
@@ -384,18 +445,20 @@ jobs:
           } > /tmp/internal-notes.md
           cat /tmp/internal-notes.md
           # 只打一侧时另一个产物不存在 传不存在的路径 gh 会直接报错
+          # 模块内容无更新时也不传新模块包（改用上一版）
           FILES=()
           if [ "$TARGET" != "2" ]; then FILES+=("dist/${ASSET}"); fi
-          if [ "$TARGET" != "1" ]; then FILES+=("dist/SystemUI_mount-internal.zip"); fi
-          if [ "$TARGET" = "2" ]; then TITLE="内测模块 ${MODULE_NAME}"; else TITLE="内测版 ${NAME}"; fi
+          if [ "$TARGET" != "1" ] && [ "$KEEP_MODULE" = "0" ]; then FILES+=("dist/SystemUI_mount-internal.zip"); fi
+          if [ "$TARGET" = "2" ] && [ "$KEEP_MODULE" = "0" ]; then TITLE="内测模块 ${MODULE_NAME}"; else TITLE="内测版 ${NAME}"; fi
 
           # 重建前先把另一侧的旧包捞回来：这一侧本次不打，但它得继续能被下载
+          # KEEP_MODULE=1 时（只打 App / 模块无更新）模块包也走保留，固定链接不断
           KEEP=()
           if gh release view internal --repo "$REPO" >/dev/null 2>&1; then
             mkdir -p /tmp/keep
             OLD=$(gh release view internal --repo "$REPO" --json assets --jq '.assets[].name')
-            if [ "$TARGET" = "1" ] && printf '%s\n' "$OLD" | grep -qx "SystemUI_mount-internal.zip"; then
-              echo "保留上一版的模块包"
+            if [ "$KEEP_MODULE" = "1" ] && printf '%s\n' "$OLD" | grep -qx "SystemUI_mount-internal.zip"; then
+              echo "保留上一版的模块包（本次只打 App 或模块内容无更新）"
               gh release download internal --repo "$REPO" \
                 -p "SystemUI_mount-internal.zip" -D /tmp/keep
               KEEP+=("/tmp/keep/SystemUI_mount-internal.zip")
@@ -424,7 +487,12 @@ jobs:
             sleep 3
           done
           # 本次产物 + 刚捞回来的另一侧 一起传（同名覆盖）
-          gh release upload internal "${FILES[@]}" ${KEEP[@]+"${KEEP[@]}"} --repo "$REPO" --clobber
+          # 两组都为空（如只打模块且模块无更新、又没有旧 App 包）时没有可传文件，跳过
+          if [ "${#FILES[@]}" -gt 0 ] || [ "${#KEEP[@]}" -gt 0 ]; then
+            gh release upload internal "${FILES[@]}" ${KEEP[@]+"${KEEP[@]}"} --repo "$REPO" --clobber
+          else
+            echo "本次没有需要上传的资产，release 保持空"
+          fi
 
           # 对账：本次要传的必须在 顺带把另一侧在不在告诉下一步
           NAMES=$(gh release view internal --repo "$REPO" --json assets --jq '.assets[].name')
@@ -448,7 +516,7 @@ jobs:
           fi
 
       # 清单里的构建号就是这次的 run number：App 拿它跟手上那份比 不同就算有内测更新
-      - name: Write internal manifest
+      - name: 写内测清单
         env:
           REPO: ${{ github.repository }}
           NAME: ${{ steps.v.outputs.version_name }}
@@ -460,6 +528,7 @@ jobs:
           TARGET: ${{ steps.v.outputs.target }}
           HAS_APK: ${{ steps.publish.outputs.has_apk }}
           HAS_MODULE: ${{ steps.publish.outputs.has_module }}
+          MODULE_CHANGED: ${{ steps.cmp.outputs.module_changed }}
         run: |
           set -euo pipefail
           # 更新说明与发版页同一份内容（上一步已经落到 /tmp/internal-latest.md）
@@ -520,7 +589,9 @@ jobs:
               apk = "dist/HyperMount-internal.apk"
               if os.path.exists(apk):
                   data["sha256"] = sha256_of(apk)
-          if target != "1":
+          # 模块内容无更新时整个模块侧保持上一版：不写版本号/地址/摘要/日志，
+          # data 从 current 拷贝而来，这些键原样保留，App 不会提示模块更新。
+          if target != "1" and os.environ.get("MODULE_CHANGED") != "0":
               data.update({
                   # 内测也带模块：App 的内测通道直接读这几项 不用再回正式清单里找
                   "moduleVersionCode": int(os.environ["MC"]),
@@ -551,7 +622,7 @@ jobs:
 
           PY
 
-      - name: Commit internal manifest
+      - name: 提交内测清单
         env:
           BUILD: ${{ steps.v.outputs.build }}
         run: |
@@ -586,7 +657,7 @@ jobs:
           echo "::error::内测清单推送失败"
           exit 1
 
-      - name: Summary
+      - name: 运行总结
         env:
           ASSET: ${{ steps.v.outputs.asset }}
           NAME: ${{ steps.v.outputs.version_name }}
@@ -595,8 +666,13 @@ jobs:
           REPO: ${{ github.repository }}
           TARGET: ${{ steps.v.outputs.target }}
           MODULE_NAME: ${{ steps.module.outputs.module_version }}
+          MODULE_CHANGED: ${{ steps.cmp.outputs.module_changed }}
         run: |
           {
+            if [ "$TARGET" != "1" ] && [ "$MODULE_CHANGED" = "0" ]; then
+              echo "模块内容与上一版一致：本次不传新模块包，沿用已发布的那份。"
+              echo ""
+            fi
             if [ "$TARGET" = "2" ]; then
               echo "## 内测模块 ${MODULE_NAME} · 构建 ${BUILD}（只打模块）"
             elif [ "$TARGET" = "1" ]; then
