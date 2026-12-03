@@ -385,6 +385,45 @@ class McpServer(private val context: Context) {
         )
         add(
             buildJsonObject {
+                put("name", "rescue_now")
+                put(
+                    "description",
+                    "直接救砖：不走测试、不等崩溃、不等音量键，立刻把界面恢复到可用状态。" +
+                        "target=systemui（默认）：把 App「界面」页选好的救砖包原地覆盖回挂载点并重启 SystemUI，" +
+                        "用于黑屏或界面起不来；target=component：卸载 miui.systemui.plugin 更新，" +
+                        "恢复系统分区预装组件并重启 SystemUI。" +
+                        "同步执行完直接返回结果（不走 get_result）。" +
+                        "黑屏救不回时仍需用户手动按音量键或重启。",
+                )
+                put(
+                    "inputSchema",
+                    buildJsonObject {
+                        put("type", "object")
+                        put(
+                            "properties",
+                            buildJsonObject {
+                                put(
+                                    "target",
+                                    buildJsonObject {
+                                        put("type", "string")
+                                        put(
+                                            "description",
+                                            "systemui=覆盖救砖界面（默认，救黑屏用）；component=卸载组件更新回预装版",
+                                        )
+                                        put("enum", buildJsonArray {
+                                            add(JsonPrimitive("systemui"))
+                                            add(JsonPrimitive("component"))
+                                        })
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+        )
+        add(
+            buildJsonObject {
                 put("name", "get_result")
                 put(
                     "description",

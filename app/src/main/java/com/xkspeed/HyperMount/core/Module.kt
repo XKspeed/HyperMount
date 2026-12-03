@@ -347,6 +347,55 @@ object Module {
         }
     }
 
+    /**
+     * 直接救砖（SystemUI 本体）
+     *
+     * 把模块根那份已经选好的救砖包 MiuiSystemUI.apk 原地覆盖回挂载点，再重启 SystemUI。
+     * 不经过崩溃检测、不等音量键 —— 专门给 MCP 的「直接救砖」用。
+     *
+     * 覆盖方式跟模块 action-shell.sh 的 cover_test_apk 一致：挂载点是单文件 bind，
+     * 绑的是 inode，源一旦被换成新 inode 就写不进去。所以先比对修复 bind，
+     * 再用重定向原地写（不换 inode），最后校验大小、重启界面。
+     *
+     * 整段走 App 自己的 root shell，不调模块脚本 —— 模块安装时 C/shell 二选一，
+     * 走脚本就得在两边各实现一遍；走这里则两种机器都能用。
+     *
+     * 返回 null = 成功，否则是一句能直接显示的原因。
+     */
+    suspend fun directRescueSystemUi(): String? = withContext(Dispatchers.IO) {
+        val cmd = """
+            RESCUE="${Root.RESCUE_APK}"
+            AIM="${Root.AIM_APK}"
+            MNT="/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk"
+            [ -f "@RESCUE" ] || { echo "FAIL 救砖包不存在"; exit 1; }
+            RS=@(stat -c%s "@RESCUE" 2>/dev/null || echo 0)
+            [ "@RS" -gt 0 ] || { echo "FAIL 救砖包为空"; exit 1; }
+            mkdir -p "@(dirname "@AIM")" 2>/dev/null
+            SRC=@(readlink -f "@AIM" 2>/dev/null)
+            [ -n "@SRC" ] || SRC="@AIM"
+            if [ -f "@MNT" ] && [ -f "@SRC" ]; then
+                MI=@(stat -c %i "@MNT" 2>/dev/null)
+                SI=@(stat -c %i "@SRC" 2>/dev/null)
+                if [ -n "@MI" ] && [ -n "@SI" ] && [ "@MI" != "@SI" ]; then
+                    umount "@MNT" 2>/dev/null
+                    mount --bind "@SRC" "@MNT" 2>/dev/null || { echo "FAIL 重新绑定挂载失败"; exit 1; }
+                fi
+            fi
+            cat "@RESCUE" > "@AIM" 2>/dev/null || { echo "FAIL 写入挂载点失败"; exit 1; }
+            chmod 644 "@AIM" 2>/dev/null
+            ACT=@(stat -c%s "@AIM" 2>/dev/null || echo 0)
+            [ "@ACT" = "@RS" ] || { echo "FAIL 大小不符 @ACT/@RS"; exit 1; }
+            killall com.android.systemui 2>/dev/null
+            echo "OK @RS"
+        """.trimIndent().replace("@", "$")
+        val out = logged("direct rescue systemui") { Root.exec(cmd) }
+        when {
+            out.lineSequence().any { it.trim().startsWith("OK ") } -> null
+            else -> out.lineSequence().firstOrNull { it.contains("FAIL") }?.trim()
+                ?: t("覆盖失败：$out", "Overwrite failed: $out")
+        }
+    }
+
     /** 界面的实际挂载点：单文件 bind，内容就是模块里那份 apk */
     private const val MOUNTED_APK = "/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk"
 

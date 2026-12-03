@@ -135,9 +135,57 @@ object McpTools {
     ): String = when (name) {
         "update_systemui_and_run_systemui_test" -> updateSystemUiAndRun(context, args)
         "update_apk_run_apk_test" -> updateApkAndRun(context, args)
+        "rescue_now" -> rescueNow(context, args)
         "get_result" -> testResult()
         "get_log" -> logs(context, args, baseUrl)
         else -> fail("未知工具：$name")
+    }
+
+    /**
+     * 直接救砖：不走测试、不等崩溃、不等音量键，同步执行完就返回结果。
+     *
+     * target 由调用方在 arguments 里给，决定走哪条恢复路径：
+     * - systemui：把模块根选好的救砖包原地覆盖回挂载点、重启 SystemUI
+     * - component：卸载 miui.systemui.plugin 更新，回到系统预装组件
+     *
+     * 两条路径都在 App 侧直接下 root shell，与模块 C/shell 二选一无关。
+     * 不占用 McpTask 槽位 —— 它不是一轮测试，没有等待中的状态。
+     */
+    private suspend fun rescueNow(context: Context, args: JsonObject): String {
+        // target 缺省 = systemui：黑屏是最常见的救砖场景，省掉客户端必填
+        val target = args["target"]?.let { (it as? JsonPrimitive)?.contentOrNull }?.trim()
+            ?.lowercase() ?: "systemui"
+        if (target != "systemui" && target != "component") {
+            return fail("target 只能是 systemui 或 component，收到的是 $target")
+        }
+
+        if (McpTask.state == "running" || McpTask.state == "starting") {
+            return fail("有测试正在跑（task ${McpTask.id}）：先 get_result 等它结束，再直接救砖")
+        }
+        val st = runCatching { Module.readState() }.getOrNull()
+            ?: return fail("读不到模块状态：模块没装或 root 没授权")
+        if (st.moduleAuthor.isBlank()) return fail("没有检测到 HyperMount 模块")
+
+        val err: String?
+        val message: String
+        if (target == "systemui") {
+            if (!st.rescueReady) {
+                return fail("还没选救砖界面：先在 App 的「界面」页选一个能正常开机的 SystemUI")
+            }
+            err = Module.directRescueSystemUi()
+            message = "已把救砖界面覆盖回挂载点并重启 SystemUI，用 get_result 确认界面是否恢复"
+        } else {
+            err = Module.rollbackComponent()
+            message = "已卸载组件更新、恢复系统预装组件并重启 SystemUI"
+        }
+        if (err != null) return fail(err)
+
+        return buildJsonObject {
+            put("ok", true)
+            put("action", "rescue_now")
+            put("target", target)
+            put("message", message)
+        }.toString()
     }
 
     // ---------------- 收 apk ----------------

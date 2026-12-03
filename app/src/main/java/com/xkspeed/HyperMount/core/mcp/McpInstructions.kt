@@ -26,6 +26,12 @@ internal object McpInstructions {
           logcat for N seconds. com.android.systemui is rejected; use the entry above instead.
         - miui.systemui.plugin belongs on the second entry. It runs inside the host process, and logging is
           already pinned to com.android.systemui; do not override the package yourself.
+        - rescue_now is NOT a test. It restores the current UI immediately, with no crash detection and no
+          volume-key wait. Use it when the user just wants SystemUI back (e.g. a black screen after a failed
+          test). target=systemui (default) restores the rescue build already picked in the app's UI page;
+          target=component restores the preinstalled miui.systemui.plugin by removing its update. It returns
+          synchronously — there is no task_id and no get_result, read the returned message/ok field. A failed
+          restore still needs the user to press the volume keys or reboot manually.
 
         ## Uploading
         Small files (up to roughly 1 MB) can go through apk_base64. For anything larger, first POST the raw
