@@ -85,7 +85,9 @@ jobs:
             echo "新增提交："
             git log --oneline "${LAST}"..HEAD
             echo "should_build=true" >> "$GITHUB_OUTPUT"
-            echo "since=$(git log --format='%h %s' "${LAST}"..HEAD | head -20)" >> "$GITHUB_OUTPUT"
+            # $GITHUB_OUTPUT 只认单行 key=value；git log 是多行，直接写会让第二行起被判成非法格式。
+            # 用 tr 把换行压成分号，since 仅用于展示/调试，压平不影响流程。
+            echo "since=$(git log --format='%h %s' "${LAST}"..HEAD | head -20 | tr '\n' ';')" >> "$GITHUB_OUTPUT"
           fi
 
   nightly:
