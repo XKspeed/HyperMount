@@ -151,8 +151,11 @@ jobs:
         run: |
           set -euo pipefail
           git remote add gitee "https://${OWNER}:${GITEE_TOKEN}@gitee.com/${OWNER}/HyperMount.git" 2>/dev/null || true
-          # 代码和 tag 都镜像过去，Gitee 端仓库内容始终与 GitHub 一致
-          git push gitee HEAD:refs/heads/main || echo "::warning::代码推送失败"
+          # 代码和 tag 都镜像过去，Gitee 端仓库内容始终与 GitHub 一致。
+          # checkout 拿的是触发时的 SHA，而清单是发布流程中才提交的，
+          # 所以先对齐远端最新 main 再推，否则 Gitee 上的清单会慢一个 commit。
+          git fetch --prune origin main
+          git push gitee "origin/main:refs/heads/main" || echo "::warning::代码推送失败"
           git push gitee "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || echo "::warning::tag 推送失败（release 已用 API 建好，不影响下载）"
           echo "=== Gitee release ==="
           echo "https://gitee.com/${OWNER}/HyperMount/releases/tag/${TAG}"

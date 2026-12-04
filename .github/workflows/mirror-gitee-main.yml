@@ -1,0 +1,61 @@
+name: Mirror main to Gitee
+
+# 每次 main 有新提交，就把代码与清单同步到 Gitee。
+#
+# 只同步分支内容，不建 Release、不推 tag —— 那两块是发版时由 sync-gitee.yml 做的。
+# 之所以单独一个工作流：Gitee 是 App 中文界面的首选清单源，
+# 清单一旦滞后，App 会以为「已经是最新版」而不提示更新。
+#
+# 注意：Actions 用 GITHUB_TOKEN 提交的清单 bump 不会再触发本工作流
+# （GitHub 的既定行为），那条路径由 build-internal.yml 末尾的 sync-gitee 兜底推送。
+#
+# 关闭方式：vars.GITEE_ENABLED 不为 'true' 时整段跳过。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一时间只允许一个镜像任务，避免两次推送互相覆盖
+concurrency:
+  group: gitee-mirror-main
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: 同步 main 到 Gitee
+    if: ${{ vars.GITEE_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 校验令牌
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          LOGIN=$(curl -fsS --max-time 15 "https://gitee.com/api/v5/user?access_token=${GITEE_TOKEN}" \
+            | python3 -c "import sys,json; print(json.load(sys.stdin).get('login',''))")
+          [ -n "$LOGIN" ] || { echo "::error::Gitee token 无效"; exit 1; }
+          echo "Gitee 账号: ${LOGIN}"
+          echo "OWNER=${LOGIN}" >> "$GITHUB_ENV"
+
+      - name: 推送 main
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          # checkout 拿到的是触发时的 SHA，先对齐远端最新的 main
+          git fetch --prune origin main
+          git remote add gitee "https://${OWNER}:${GITEE_TOKEN}@gitee.com/${OWNER}/HyperMount.git"
+          # 镜像语义：Gitee 以 GitHub 为准，允许强制覆盖
+          git push gitee "origin/main:refs/heads/main" --force 2>&1 \
+            | sed "s|${GITEE_TOKEN}|***|g"
+          echo "已同步 $(git rev-parse --short origin/main) 到 Gitee"
