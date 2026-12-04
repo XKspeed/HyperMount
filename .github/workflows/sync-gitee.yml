@@ -134,15 +134,32 @@ jobs:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
           set -euo pipefail
-          for f in /tmp/gitee-assets/*; do
+          # Gitee 在香港/海外链路上传很慢：6.6MB 的 apk 在 runner 上 120 秒收不到任何响应，
+          # 而国内上传同样文件只要 2 秒。这里放宽到 12 分钟、失败重试一次，并先传小文件。
+          fail=0
+          for f in $(ls -S -r /tmp/gitee-assets/* 2>/dev/null); do
             [ -f "$f" ] || continue
-            echo "上传 $(basename "$f")"
-            curl -fsS --max-time 120 -X POST \
-              "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases/${RID}/attach_files" \
-              -F "access_token=${GITEE_TOKEN}" -F "file=@${f}" \
-              | python3 -c "import sys,json; d=json.load(sys.stdin); print('  ->', d.get('browser_download_url', d.get('name','?')))" \
-              || echo "::warning::$(basename "$f") 上传失败"
+            name=$(basename "$f")
+            size=$(stat -c%s "$f")
+            echo "上传 ${name} ($((size / 1024 / 1024)) MB)"
+            ok=0
+            for attempt in 1 2; do
+              code=$(curl -sS -o /tmp/attach.json -w "%{http_code}" \
+                --connect-timeout 30 --max-time 720 \
+                -X POST \
+                "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases/${RID}/attach_files" \
+                -F "access_token=${GITEE_TOKEN}" -F "file=@${f}")
+              if [ "$code" = "201" ] || [ "$code" = "200" ]; then
+                python3 -c "import json; d=json.load(open('/tmp/attach.json')); print('  ->', d.get('browser_download_url', d.get('name','?')))"
+                ok=1
+                break
+              fi
+              echo "  第 ${attempt} 次失败 HTTP ${code}: $(head -c 200 /tmp/attach.json)"
+              sleep 10
+            done
+            [ "$ok" = "1" ] || { echo "::warning::${name} 上传失败"; fail=1; }
           done
+          [ "$fail" = "0" ] || echo "::warning::有资产没传到 Gitee，国内下载会回落到 GitHub"
 
       - name: Push code and tags to Gitee
         env:
