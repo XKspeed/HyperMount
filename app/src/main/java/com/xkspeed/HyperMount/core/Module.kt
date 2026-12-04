@@ -611,7 +611,8 @@ object Module {
      * 当成运行输出显示会把「跑到哪一步」冲掉，翻半天找不到流程走到哪。
      */
     suspend fun tailLog(lines: Int = 400): String = withContext(Dispatchers.IO) {
-        Root.webctl("output $lines")
+        // 走日志专用 shell：业务命令（复制 apk、装组件）占着默认会话时 这里也能刷
+        Root.execLog("sh ${Root.q(Root.script("webctl.sh"))} output $lines")
     }
 
     fun fmtSize(bytes: Long): String = when {

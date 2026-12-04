@@ -544,7 +544,10 @@ object Logcat {
                 append("${Root.q(rescueApk)} ")
                 append(">/dev/null 2>&1 &); ")
                 append("fi; ")
-                append("sleep 0.4; cat $PID_FILE 2>/dev/null")
+                // 等脚本把 pid 写出来再读：解码 + chmod + 起 sh 在系统忙时要好几秒，
+                // 固定 0.4 秒会读空，误报成「没有 root 授权」
+                append("i=0; while [ ! -s $PID_FILE ] && [ \$i -lt 25 ]; do sleep 0.2; i=\$((i+1)); done; ")
+                append("cat $PID_FILE 2>/dev/null")
             }
             val pid = Root.exec(cmd).trim().lines().lastOrNull()?.trim().orEmpty()
             AppLog.i("测试", "启动 $pkg 抓${seconds}s 日志")
@@ -555,7 +558,15 @@ object Logcat {
                     "救砖=${rescueApk.ifBlank { "(回滚系统版)" }}",
             )
             if (pid.toIntOrNull() == null) {
-                return@withContext StartResult.Fail(t("脚本没有起来 检查 root 授权", "The script didn't start — check the root grant"))
+                // 分开报：授权没了和脚本自己没起来是两回事，别都甩「检查 root」
+                val rootNow = Root.exec("id -u").trim() == "0"
+                return@withContext StartResult.Fail(
+                    if (!rootNow) {
+                        t("没有 root 权限 请重新授权", "Root access lost — grant it again")
+                    } else {
+                        t("脚本没有起来 检查 root 授权", "The script didn't start — check the root grant")
+                    },
+                )
             }
             resetAppLogSync()
             StartResult.Ok(Session(pkg = pkg, seconds = seconds, file = file))
@@ -782,57 +793,77 @@ object Logcat {
 
     suspend fun poll(file: String, lines: Int = 300): Poll = withContext(Dispatchers.IO) {
         if (file.isBlank()) return@withContext Poll(false, 0L, "")
-        val PID_FILE = pidFile()
-        val RUN_LOG = runLog()
-        val cmd = "p=\$(cat $PID_FILE 2>/dev/null); " +
-            "if [ -n \"\$p\" ] && kill -0 \"\$p\" 2>/dev/null; " +
-            "then echo RUN; else echo STOP; fi; " +
-            "stat -c%s ${Root.q(file)} 2>/dev/null | head -1; " +
-            "tail -n $lines ${Root.q(RUN_LOG)} 2>/dev/null"
-        val ls = Root.exec(cmd).lines()
+        // 这两个文件都在 App 私有目录：脚本以 root 身份写，App 自己直接读，
+        // 不再每条轮询都进 libsu 队列（否则业务命令一多，日志块就停更）
+        val pid = java.io.File(pidFile())
+        val log = java.io.File(runLog())
+        val text = tailLines(log, lines)
         val p = Poll(
-            running = ls.firstOrNull()?.trim() == "RUN",
-            size = ls.getOrNull(1)?.trim()?.toLongOrNull() ?: 0L,
+            // 脚本正常收尾会删 pid 文件；被强杀时 pid 会残留，
+            // 再用结尾那行「结果:」兜底，避免日志块永远显示「运行中」
+            running = pid.exists() && !text.contains("结果:"),
+            size = java.io.File(file).let { if (it.exists()) it.length() else 0L },
             // 万一 logcat 的 stderr 漏进流水 也在这里挡掉 界面上只留步骤输出
-            text = ls.drop(2)
+            text = text.lineSequence()
                 .filterNot { CAPTURED_LINE.containsMatchIn(it.trimStart()) }
                 .joinToString("\n"),
         )
-        // 只抄脚本自己的流水：抓到的 logcat 已经写进设置里的日志目录，不再重复抄一份
-        runSynced = drainToAppLog(RUN_LOG, runSynced, "脚本", "运行流水")
+        if (log.exists()) runSynced = drainToAppLog(log.path, runSynced, "脚本", "运行流水")
         p
+    }
+
+    /**
+     * 读文件最后 [n] 行。
+     *
+     * 从尾部读 32KB，够放下 300 行普通文本；不整份读入，长日志也不会把内存撑起来。
+     */
+    private fun tailLines(f: java.io.File, n: Int): String {
+        if (!f.exists() || f.length() == 0L) return ""
+        val len = f.length()
+        val start = (len - 32 * 1024).coerceAtLeast(0L)
+        val buf = ByteArray((len - start).toInt())
+        java.io.RandomAccessFile(f, "r").use { raf ->
+            raf.seek(start)
+            var off = 0
+            while (off < buf.size) {
+                val r = raf.read(buf, off, buf.size - off)
+                if (r < 0) break
+                off += r
+            }
+        }
+        val all = String(buf, Charsets.UTF_8).lines()
+        return if (all.size <= n) String(buf, Charsets.UTF_8) else all.takeLast(n).joinToString("\n")
     }
 
     /**
      * 把文件里还没抄过的部分追加到应用日志
      *
-     * 走 root 读 外部路径与被 root 写出来的文件都能拿到；按字节记位置，
-     * 文件被脚本重写（变小）时从头再来，不会漏掉半截。
+     * 文件在 App 私有目录，直接读；按字节记位置，文件被脚本重写（变小）时从头再来。
      */
     private fun drainToAppLog(path: String, offset: Long, tag: String, label: String): Long {
         if (path.isBlank()) return offset
+        val f = java.io.File(path)
+        if (!f.exists()) return offset
+        val size = f.length()
         val from = offset.coerceAtLeast(0L)
-        val cmd = "s=\$(stat -c%s ${Root.q(path)} 2>/dev/null || echo 0); echo \$s; " +
-            "[ \"\$s\" -gt $from ] && tail -c +${from + 1} ${Root.q(path)} 2>/dev/null"
-        val out = Root.exec(cmd)
-        val first = out.lineSequence().firstOrNull()?.trim()?.toLongOrNull() ?: return offset
-        val delta = out.substringAfter('\n', "")
-        if (first < from) {
+        if (size < from) {
             // 文件被截断重写过 整份重抄
             return drainToAppLog(path, 0L, tag, label)
         }
-        if (delta.isNotBlank()) {
-            // 单次最多抄 8KB：抓到的 logcat 可能一次冒出几十 KB，全塞进 app.log 会把它撑爆
-            val max = 8 * 1024
-            val body = if (delta.length > max) {
-                "…前 ${delta.length - max} 字符省略…\n" + delta.takeLast(max)
-            } else {
-                delta
-            }
-            // 抄进来的 SystemUI 日志原文是排查细节 调试档才写 正常档只留操作流水
-            AppLog.d(tag, "$label +${first - from} 字节\n${body.trimEnd()}")
+        if (size == from) return offset
+        // 单次最多抄 8KB：抓到的 logcat 可能一次冒出几十 KB，全塞进 app.log 会把它撑爆
+        val max = 8 * 1024
+        val start = if (size - from > max) size - max else from
+        val buf = ByteArray((size - start).toInt())
+        java.io.RandomAccessFile(f, "r").use { raf ->
+            raf.seek(start)
+            raf.readFully(buf)
         }
-        return first
+        val body = String(buf, Charsets.UTF_8)
+        val omitted = if (start > from) "…前 ${size - from - buf.size} 字节省略…\n" else ""
+        // 抄进来的 SystemUI 日志原文是排查细节 调试档才写 正常档只留操作流水
+        AppLog.d(tag, "$label +${size - from} 字节\n$omitted${body.trimEnd()}")
+        return size
     }
 
     suspend fun sizeOf(file: String): Long = withContext(Dispatchers.IO) {

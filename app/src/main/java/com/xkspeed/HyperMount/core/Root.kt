@@ -37,6 +37,29 @@ object Root {
     @Volatile
     private var scriptDirCache: String? = null
 
+    private var appContext: android.content.Context? = null
+
+    /**
+     * 日志读取专用 shell。
+     *
+     * libsu 的默认 shell 是单会话串行：复制 apk、装组件、killall 这些长命令一占住，
+     * 日志轮询就排在后面，界面上的日志块看起来像卡死。
+     * 单独开一个实例只跑 tail，业务命令再忙也不影响它刷新。
+     */
+    @Volatile
+    private var logShell: Shell? = null
+
+    private fun logShell(): Shell =
+        logShell ?: synchronized(this) {
+            logShell ?: Shell.Builder.create()
+                // init 里已经装过上下文；走到这里还没装说明调用时机错了
+                .setContext(appContext ?: error("Root.init 尚未调用"))
+                // 日志读只是 tail 文件，超过 30 秒基本就是 shell 本身出了问题
+                .setTimeout(30L)
+                .build()
+                .also { logShell = it }
+        }
+
     fun scriptDir(): String =
         scriptDirCache ?: detectScriptDir().also { scriptDirCache = it }
 
@@ -57,6 +80,7 @@ object Root {
 
     /** 在 Application.onCreate 里调一次 必须在任何 Shell.cmd 之前  */
     fun init(context: android.content.Context) {
+        appContext = context.applicationContext
         // 脚本的 FAIL 提示可能走 stderr 合并进 stdout 才能一起判读。
         // libsu 6 里 FLAG_REDIRECT_STDERR 已废弃（设它只是打开这个开关），
         // 默认不并 stderr，所以要显式打开
@@ -84,6 +108,22 @@ object Root {
 
     /** 后台线程执行（Compose 里直接 `rememberCoroutineScope().launch { ... }` 调用）  */
     suspend fun execAsync(cmd: String): String = withContext(Dispatchers.IO) { exec(cmd) }
+
+    /**
+     * 走日志专用 shell 执行。
+     *
+     * 只给日志轮询用：和业务命令分开排队，装包/复制再久日志块也不会停更。
+     * 同步执行 必须在 IO 线程调用。
+     */
+    fun execLog(cmd: String): String = runCatching {
+        val out = mutableListOf<String>()
+        val err = mutableListOf<String>()
+        val r = logShell().newJob().add(cmd).to(out, err).exec()
+        buildString {
+            out.forEach { appendLine(it) }
+            if (!r.isSuccess) err.forEach { appendLine(it) }
+        }.trim()
+    }.getOrElse { "ERROR ${it.message ?: it.javaClass.simpleName}" }
 
     /** root 是否已授权 第一次调用会弹 su 授权框  */
     suspend fun available(): Boolean = withContext(Dispatchers.IO) {
