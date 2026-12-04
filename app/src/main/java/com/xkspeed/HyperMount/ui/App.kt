@@ -353,7 +353,7 @@ fun App() {
     }
 
     /**
-     * 下载 App 更新包：多镜像并发分段拉 → 校验 → root 搬到公共目录 → 拉起系统安装器。
+     * 下载 App 更新包：按清单来源单流下载 → 校验 → root 搬到公共目录 → 拉起系统安装器。
      *
      * 卡片形态全程跟着走，不再单独弹进度框。
      */
@@ -363,8 +363,8 @@ fun App() {
         val info = latest ?: return
         val sources = Update.apkSources(info)
         scope.launch {
-            // 先摆出筛源这一步：探测最慢 干等着像卡死
-            appStage = UpdateStage.Probing(0, sources.size)
+            // 主源已由清单来源确定，这里只是占位，随即进入进度态
+            appStage = UpdateStage.Probing(0, 1)
             // 文件名直接用 GitHub 上的附件名（HyperMount-1.6.0.apk）
             // 与模块 zip 同一套规则：下到公共目录后一眼认得出是哪个包、哪个版本。
             // 清单里的 url 始终指向 GitHub，镜像只换前缀不换尾段
@@ -431,10 +431,10 @@ fun App() {
             return
         }
         scope.launch {
-            moduleStage = UpdateStage.Probing(0, sources.size)
+            moduleStage = UpdateStage.Probing(0, 1)
             // 文件名直接用 GitHub 上的附件名（SystemUI_mount_1.6.0.zip）：
             // 下到公共目录后，用户在文件管理器里一眼认得出是哪个包、哪个版本。
-            // 主源挂了会换镜像，清单里的 moduleUrl 始终是 GitHub 那条，取它的尾段就行
+            // 主地址跟着清单来源走，失败才换另一个域名，清单里 moduleUrl 始终是 GitHub 那条
             val name = info.moduleUrl.substringAfterLast('/').substringBefore('?')
                 .takeIf { it.endsWith(".zip", ignoreCase = true) }
                 ?: "SystemUI_mount_${Update.moduleLabel(info)}.zip"

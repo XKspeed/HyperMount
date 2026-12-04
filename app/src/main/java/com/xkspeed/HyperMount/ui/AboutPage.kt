@@ -429,7 +429,7 @@ private fun UpdateCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             MiuixText(
-                                t("查询镜像中 ${stage.done}/${stage.total}", "Probing mirrors ${stage.done}/${stage.total}"),
+                                t("准备下载", "Preparing download"),
                                 color = colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.sp,

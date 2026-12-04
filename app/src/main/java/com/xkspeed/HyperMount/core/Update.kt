@@ -2,6 +2,7 @@ package com.xkspeed.HyperMount.core
 
 import android.content.Context
 import com.xkspeed.HyperMount.BuildConfig
+import com.xkspeed.HyperMount.i18n.AppLang
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -92,6 +93,8 @@ object Update {
     private const val KEY_MANIFEST_RELEASE = "manifest_release"
     private const val KEY_MANIFEST_INTERNAL = "manifest_internal"
     private const val KEY_PROXY = "proxy"
+    // 清单来源（GITHUB / GITEE）：下载优先走同一个域名，重启后也要记得
+    private const val KEY_SOURCE = "manifest_source"
 
     private fun manifestKey(channel: UpdateChannel) =
         if (channel == UpdateChannel.INTERNAL) KEY_MANIFEST_INTERNAL else KEY_MANIFEST_RELEASE
@@ -137,7 +140,15 @@ object Update {
      * 镜像站不会在半小时内突然全好，所以胜出的一条记 30 分钟：
      * 这期间再检查直接用，不再让十几条候选重新跑一遍。
      */
-    private class SessionPick(val label: String, val url: String, val proxy: String)
+    private class SessionPick(
+        val label: String,
+        val url: String,
+        val proxy: String,
+        val source: Source,
+    )
+
+    /** 清单是从哪个域名拿到的：下载就跟着走同一个域名 */
+    private enum class Source { GITHUB, GITEE }
 
     private val sessions = java.util.concurrent.ConcurrentHashMap<UpdateChannel, Pair<SessionPick, Long>>()
 
@@ -152,6 +163,10 @@ object Update {
 
     private var appContext: Context? = null
 
+    /** 本次清单来源：下载时按它决定主地址，另一域名只作失败兜底 */
+    @Volatile
+    private var source: Source = Source.GITHUB
+
     /**
      * 装上下文：清单缓存要用它。
      *
@@ -161,6 +176,16 @@ object Update {
     fun install(context: Context) {
         appContext = context.applicationContext
         liveProxy = prefs()?.getString(KEY_PROXY, null)
+        source = runCatching {
+            Source.valueOf(prefs()?.getString(KEY_SOURCE, null) ?: Source.GITHUB.name)
+        }.getOrDefault(Source.GITHUB)
+    }
+
+    /** 记下本次清单来源：内存 + 落盘，下次启动直接沿用 */
+    private fun rememberSource(s: Source) {
+        if (source == s) return
+        source = s
+        prefs()?.edit()?.putString(KEY_SOURCE, s.name)?.apply()
     }
 
     /**
@@ -350,17 +375,30 @@ object Update {
         info?.url.orEmpty().ifBlank { "https://github.com/$REPO/releases" }
 
     /**
-     * App 更新包的下载候选：原始地址 + 所有能转发 release 资产的镜像。
-     * 哪条能用、支不支持分段由 [Downloader] 现场探测，这里只负责把候选列出来。
+     * App 更新包的下载候选：清单从哪查到就先用哪边，另一个域名只作失败兜底。
+     * 不再把两条边同时列出来让下载器探测。
      */
-    fun apkSources(info: UpdateInfo?): List<String> =
-        Mirrors.fileVariants(apkUrl(info)).map { it.second }.distinct()
+    fun apkSources(info: UpdateInfo?): List<String> = downloadCandidates(apkUrl(info))
 
     /** 模块 zip 的下载候选：清单里没给地址时返回空列表 */
     fun moduleSources(info: UpdateInfo?): List<String> {
         val raw = info?.moduleUrl.orEmpty()
         if (raw.isBlank()) return emptyList()
-        return Mirrors.fileVariants(raw).map { it.second }.distinct()
+        return downloadCandidates(raw)
+    }
+
+    /**
+     * 主地址跟着清单来源走：Gitee 查到就用 Gitee，GitHub 查到就用 GitHub。
+     * 另一个域名排第二，只在主地址连不上时兜底。
+     * 英文界面不引入 Gitee。
+     */
+    private fun downloadCandidates(raw: String): List<String> {
+        val gitee = if (AppLang.isEn) null else Mirrors.giteeMirror(raw)
+        return if (source == Source.GITEE && gitee != null) {
+            listOf(gitee, raw)
+        } else {
+            listOfNotNull(raw, gitee).distinct()
+        }
     }
 
     /**
@@ -437,8 +475,9 @@ object Update {
      * 顺序：
      *  1. 手动检查先问 API（镜像整片挂掉时它通常是唯一还活着的一条）
      *  2. 30 分钟内竞速胜出的源直接用，不再重新探测
-     *  3. 并发探测全部候选（直连 + 镜像池 + CDN），谁先回来用谁
-     *  4. 全挂 → 回退官方直连再试一次：检查更新这个功能本身不能因为有镜像就失败
+     *  3. 中文界面先单独问一次 Gitee（国内直连 GitHub 通常超时，别让两边陪跑）
+     *  4. 并发探测全部候选（直连 + Gitee），谁先回来用谁
+     *  5. 全挂 → 回退官方直连再试一次：检查更新这个功能本身不能因为有镜像就失败
      */
     private suspend fun pull(
         channel: UpdateChannel,
@@ -450,18 +489,37 @@ object Update {
         // 1. API
         if (preferApi && !apiBlocked) {
             fetchOne(apiManifest(channel), API_RAW, isApi = true)?.let {
+                rememberSource(Source.GITHUB)
                 return@withContext it to "API"
             }
         }
 
-        // 2. 本次会话已经竞速出来的源
+        // 2. 本次会话已经确认过的源
         sessionPick(channel)?.let { pick ->
             val info = fetchOne(pick.url, "application/json")
-            if (info != null) return@withContext info to pick.label
+            if (info != null) {
+                rememberSource(pick.source)
+                return@withContext info to pick.label
+            }
             sessions.remove(channel)
         }
 
-        // 3. 并发探测：每条 5 秒，并行跑，总耗时就是最慢那条
+        // 3. 中文界面先单独问一次 Gitee：国内直连 GitHub 多半要等满超时，没必要让两边陪跑
+        //    成功就记进会话，后续 30 分钟直接复用；失败再回落到下面的并发竞速
+        if (!AppLang.isEn) {
+            Mirrors.giteeMirror(rawManifest(channel))?.let { url ->
+                val info = fetchOne(url, "application/json")
+                if (info != null) {
+                    liveProxy = ""
+                    rememberSource(Source.GITEE)
+                    sessions[channel] = SessionPick("Gitee", url, "", Source.GITEE) to
+                        (System.currentTimeMillis() + SESSION_MS)
+                    return@withContext info to "Gitee"
+                }
+            }
+        }
+
+        // 4. 并发探测：每条 5 秒，并行跑，总耗时就是最慢那条
         val budget = minOf(PROBE_MS, (deadline - System.currentTimeMillis()).coerceAtLeast(1_000L))
         val ranked = Mirrors.rank(Mirrors.manifestVariants(rawManifest(channel)), budget)
         for ((mirror, url) in ranked) {
@@ -471,12 +529,15 @@ object Update {
             // 域名替换型的镜像只能读文件 转不了 release 资产 下载仍走直连/前缀站
             val proxy = if (mirror != null && mirror.kind == MirrorKind.PREFIX) mirror.base else ""
             liveProxy = proxy
-            sessions[channel] = SessionPick(label, url, proxy) to (System.currentTimeMillis() + SESSION_MS)
+            val src = if (url.startsWith(Mirrors.GITEE_BASE)) Source.GITEE else Source.GITHUB
+            rememberSource(src)
+            sessions[channel] = SessionPick(label, url, proxy, src) to (System.currentTimeMillis() + SESSION_MS)
             return@withContext info to label
         }
 
-        // 4. fail-open：探测全挂了也再试一次官方直连
+        // 5. fail-open：探测全挂了也再试一次官方直连
         fetchOne(rawManifest(channel), "application/json")?.let {
+            rememberSource(Source.GITHUB)
             liveProxy = ""
             return@withContext it to "直连"
         }

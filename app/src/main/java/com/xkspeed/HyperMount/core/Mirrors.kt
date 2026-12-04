@@ -32,7 +32,9 @@ internal object Mirrors {
     private const val RAW = "https://raw.githubusercontent.com/"
     private const val GITEE_OWNER = "xzj3212"
     private const val REPO = "HyperMount"
-    private const val GITEE = "https://gitee.com/$GITEE_OWNER/$REPO"
+    /** Gitee 仓库根地址：下载时按清单来源判断走哪一侧 */
+    const val GITEE_BASE = "https://gitee.com/$GITEE_OWNER/$REPO"
+    private const val GITEE = GITEE_BASE
 
     /** 第三方代理已全部移除，池子留空：下载候选只走 GitHub 直连 + Gitee。 */
     val pool: List<Mirror> = emptyList()
@@ -59,14 +61,11 @@ internal object Mirrors {
         return null
     }
 
+    /** 本项目地址的 Gitee 同构地址；不是本项目返回 null。给「Gitee 优先」单独问一次用 */
+    fun giteeMirror(url: String): String? = gitee(url)
+
     /** 清单候选：GitHub 直连；中文界面再加 Gitee 参与竞速。第三方 CDN/代理已全部移除 */
     fun manifestVariants(raw: String): List<Pair<Mirror?, String>> = buildList {
-        add(null to raw)
-        if (!AppLang.isEn) gitee(raw)?.let { add(null to it) }
-    }
-
-    /** 下载候选：GitHub 直连；中文界面再加 Gitee。谁快用谁、支不支持分段由 Downloader 现场探测 */
-    fun fileVariants(raw: String): List<Pair<Mirror?, String>> = buildList {
         add(null to raw)
         if (!AppLang.isEn) gitee(raw)?.let { add(null to it) }
     }

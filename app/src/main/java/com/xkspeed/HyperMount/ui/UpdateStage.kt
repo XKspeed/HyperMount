@@ -11,7 +11,7 @@ sealed interface UpdateStage {
     /** 还没开始：更新说明 + 下载按钮 */
     data object Idle : UpdateStage
 
-    /** 下载前筛源：并发探一遍候选镜像，已探完 [done] 条 / 共 [total] 条 */
+    /** 准备下载：主地址已按清单来源确定，正在建立连接 */
     data class Probing(val done: Int, val total: Int) : UpdateStage
 
     /** 下载中：[progress] 0f..1f，按钮位置显示进度 整张卡底色也按它填充 */
