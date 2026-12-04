@@ -119,7 +119,11 @@ fun ScrollPage(
     subtitleExtra: @Composable RowScope.() -> Unit = {},
     onTitleClick: (() -> Unit)? = null,
     onTitleLongClick: (() -> Unit)? = null,
-    actions: @Composable RowScope.() -> Unit = {},
+    /**
+     * 右上角额外动作区：拿到同一份 backdrop 和顶栏玻璃透明度，
+     * 可以在顶栏上放与快照页同款的玻璃胶囊（[actions] 里自绘）
+     */
+    actions: @Composable RowScope.(Backdrop, () -> Float) -> Unit = { _, _ -> },
     listState: LazyListState = rememberLazyListState(),
     bottomPadding: Dp = 24.dp,
     backgroundContent: @Composable BoxScope.() -> Unit = {},
@@ -270,7 +274,7 @@ private fun GlassTopBar(
     topActionDescription: String,
     topActionIconSize: Dp,
     topActionIconOffset: DpOffset,
-    actions: @Composable RowScope.() -> Unit,
+    actions: @Composable RowScope.(Backdrop, () -> Float) -> Unit,
     backdrop: Backdrop,
     barVisible: () -> Boolean,
     smallTitleVisible: () -> Boolean,
@@ -358,7 +362,7 @@ private fun GlassTopBar(
                                 )
                             }
                         }
-                        actions()
+                        actions(backdrop, { barGlassAlpha.value })
                     }
                 }
             }

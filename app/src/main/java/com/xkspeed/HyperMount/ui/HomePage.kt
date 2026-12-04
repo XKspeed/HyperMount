@@ -3,13 +3,16 @@ package com.xkspeed.HyperMount.ui
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +39,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -43,34 +48,48 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kyant.backdrop.Backdrop
 import com.xkspeed.HyperMount.core.Module
 import com.xkspeed.HyperMount.core.ModuleState
+import com.xkspeed.HyperMount.core.Root
 import com.xkspeed.HyperMount.core.Snapshots
 import com.xkspeed.HyperMount.core.SystemVersion
 import com.xkspeed.HyperMount.core.UpdateInfo
 import com.xkspeed.HyperMount.i18n.t
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.xkspeed.HyperMount.ui.component.glass.InteractiveHighlight
+import com.xkspeed.HyperMount.ui.component.glass.LiquidGlassPill
+import com.xkspeed.HyperMount.ui.component.glass.RebootIcon
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
-import com.xkspeed.HyperMount.ui.component.glass.TopBarTuning
 import com.xkspeed.HyperMount.ui.components.BottomActions
 import com.xkspeed.HyperMount.ui.components.InfoRow
 import com.xkspeed.HyperMount.ui.components.locateHighlight
 import com.xkspeed.HyperMount.ui.components.SectionCard
 import com.xkspeed.HyperMount.ui.components.StatusDot
 import com.xkspeed.HyperMount.ui.util.LocalIsWideScreen
+import com.xkspeed.HyperMount.ui.util.isInDarkTheme
 import com.xkspeed.HyperMount.ui.util.pageContentPadding
 import com.xkspeed.HyperMount.ui.util.pageScrollModifiers
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
@@ -86,6 +105,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.More
+import top.yukonga.miuix.kmp.icon.extended.Ok
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.icon.extended.Update
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -200,13 +220,16 @@ fun HomePage(
         // 顶栏只留模块版本：前面那半句「救砖与界面替换」是这个页面的功能说明
         // 用户进来看一眼就知道在哪 不用再占一行
         subtitle = if (state.version.isNotBlank()) t("模块 v${state.version}", "Module v${state.version}") else null,
-        // 右上角：进配置（常驻救砖 + 救砖逻辑）
-        // 用齿轮：底栏「设置」已经换成扳手 不会再和它撞
-        // 尺寸定稿 24dp 不偏移 不再进调试页
-        onTopAction = onOpenSettings,
-        topActionIcon = rememberVectorPainter(MiuixIcons.Settings),
-        topActionDescription = t("配置", "Config"),
-        topActionIconSize = TopBarTuning.MENU_ICON_SIZE.dp,
+        // 右上角：一个玻璃胶囊里并排两个按钮——左「强制重启系统界面」、右「配置」
+        // 原来是单个圆形齿轮，改成胶囊后两个动作各有独立热区
+        actions = { backdrop, glassAlpha ->
+            SystemUiKillPill(
+                backdrop = backdrop,
+                glassAlpha = glassAlpha,
+                rootOk = rootOk,
+                onOpenSettings = onOpenSettings,
+            )
+        },
         // 和主页同款：版本号右边冒一颗绿色胶囊 只有清单里的模块版本比本地新才出现
         subtitleExtra = {
             AnimatedVisibility(
@@ -528,6 +551,208 @@ fun HomePage(
         kind = Snapshots.KIND_SYSTEMUI,
         onDismiss = { showSnapshots = false },
     )
+}
+
+/** 顶栏胶囊左侧「强制重启系统界面」键的状态 */
+private enum class KillPillState { Idle, Vanishing, Armed, Firing, Resetting }
+
+/** 顶栏胶囊：口径与快照页标题栏一致，46dp 高、单格 46dp（25dp 图标） */
+private val PILL_HEIGHT = 46.dp
+private val PILL_WIDTH = 92.dp
+
+/** 胶囊内图标边长，同快照页标题栏 HEADER_ICON */
+private val PILL_ICON = 25.dp
+
+/**
+ * 系统界面页右上角胶囊：左「强制重启系统界面」，右「配置」
+ *
+ * 重启键走两段式确认，避免误触把正在用的界面打断：
+ * 点击 → 图标模糊 + 淡出 + 向中心缩小；透明度降到 30% 时勾从中心反向放大出现；
+ * 勾完全出现后再点一下才真正 killall com.android.systemui；
+ * 勾出现后 3 秒内没有任何点击，则动画退回原图标。
+ */
+@Composable
+private fun SystemUiKillPill(
+    backdrop: Backdrop,
+    glassAlpha: () -> Float,
+    rootOk: Boolean?,
+    onOpenSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    var state by remember { mutableStateOf(KillPillState.Idle) }
+
+    val iconAlpha = remember { Animatable(1f) }
+    val iconScale = remember { Animatable(1f) }
+    val iconBlur = remember { Animatable(0f) }
+    val checkAlpha = remember { Animatable(0f) }
+    val checkScale = remember { Animatable(0.45f) }
+    var armJob by remember { mutableStateOf<Job?>(null) }
+
+    val tint = if (isInDarkTheme()) Color.White.copy(alpha = 0.86f) else Color.Black.copy(alpha = 0.86f)
+
+    /** 勾退回、原图标复原 */
+    fun resetToIdle() {
+        if (state == KillPillState.Idle || state == KillPillState.Resetting) return
+        armJob?.cancel()
+        armJob = null
+        state = KillPillState.Resetting
+        scope.launch {
+            launch { checkScale.animateTo(0.45f, tween(150, easing = FastOutSlowInEasing)) }
+            checkAlpha.animateTo(0f, tween(130))
+            launch { iconScale.animateTo(1f, tween(250, easing = FastOutSlowInEasing)) }
+            launch { iconBlur.animateTo(0f, tween(250, easing = FastOutSlowInEasing)) }
+            iconAlpha.animateTo(1f, tween(230, easing = FastOutSlowInEasing))
+            state = KillPillState.Idle
+        }
+    }
+
+    fun onKillTap() {
+        when (state) {
+            KillPillState.Idle -> {
+                if (rootOk != true) {
+                    toast(context, t("还没拿到 root 权限", "Root access not granted yet"))
+                    return
+                }
+                state = KillPillState.Vanishing
+                scope.launch {
+                    launch { iconScale.animateTo(0.55f, tween(220, easing = FastOutSlowInEasing)) }
+                    launch { iconBlur.animateTo(9f, tween(220, easing = FastOutSlowInEasing)) }
+                    // 先淡到 30%：这一刻勾开始从中心反向出现
+                    iconAlpha.animateTo(0.3f, tween(150, easing = LinearEasing))
+                    launch { iconAlpha.animateTo(0f, tween(110)) }
+                    launch { iconBlur.animateTo(11f, tween(110)) }
+                    launch { checkScale.animateTo(1f, tween(240, easing = FastOutSlowInEasing)) }
+                    checkAlpha.animateTo(1f, tween(190))
+                    // 勾完全出现后才接受点击
+                    state = KillPillState.Armed
+                    armJob = launch {
+                        delay(3000)
+                        if (state == KillPillState.Armed) resetToIdle()
+                    }
+                }
+            }
+            KillPillState.Armed -> {
+                armJob?.cancel()
+                armJob = null
+                state = KillPillState.Firing
+                scope.launch {
+                    // 按下反馈：勾轻弹一下
+                    launch { checkScale.animateTo(1.12f, tween(90)) }
+                    withContext(Dispatchers.IO) {
+                        Root.exec("killall com.android.systemui 2>/dev/null")
+                    }
+                    delay(620)
+                    resetToIdle()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    // 整块胶囊当一颗按钮（与快照页标题栏右上角那颗同一套）：
+    // 按压 = 整条一起压下去 + 弥散高光跟手，松手按落点分到左右两格
+    val widthNow = rememberUpdatedState(PILL_WIDTH)
+    val tapState = rememberUpdatedState<(Offset) -> Unit>({ pos ->
+        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+        val halfPx = with(density) { widthNow.value.toPx() } / 2f
+        if (pos.x < halfPx) onKillTap() else onOpenSettings()
+    })
+    val pillPress = remember(scope) {
+        InteractiveHighlight(
+            animationScope = scope,
+            onTapAt = { pos -> tapState.value(pos) },
+            glowAlpha = glassAlpha,
+            consumeDrag = true,
+        )
+    }
+
+    LiquidGlassPill(
+        backdrop = backdrop,
+        height = PILL_HEIGHT,
+        glassAlpha = glassAlpha,
+        // 与左上角返回键对称：Row 已留 6dp，这里再补 10dp
+        modifier = Modifier
+            .padding(end = 10.dp)
+            .width(PILL_WIDTH)
+            // 按压变换作用在整块胶囊上，口径与快照页标题栏一致：+6dp 当量、朝手指方向微倾 5%
+            .graphicsLayer {
+                val p = pillPress.pressProgress
+                if (p > 0f) {
+                    val scale = 1f + 6f.dp.toPx() / PILL_HEIGHT.toPx() * p
+                    scaleX = scale
+                    scaleY = scale
+                    val press = pillPress.offset
+                    translationX = size.minDimension * 0.05f * press.x / size.maxDimension
+                    translationY = size.minDimension * 0.05f * press.y / size.maxDimension
+                }
+            },
+    ) {
+        // 高光单独垫在最底层：没有指针输入，不会阻断命中
+        Box(Modifier.matchParentSize().then(pillPress.modifier))
+
+        Row(Modifier.fillMaxSize()) {
+            // 左格：重启 / 勾（只画图标，点击交给整块手势层按落点分发）
+            Box(
+                Modifier.weight(1f).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = RebootIcon,
+                    contentDescription = t("强制重启系统界面", "Force restart System UI"),
+                    tint = tint,
+                    modifier = Modifier
+                        .size(PILL_ICON)
+                        .graphicsLayer {
+                            alpha = iconAlpha.value
+                            scaleX = iconScale.value
+                            scaleY = iconScale.value
+                        }
+                        .blur(iconBlur.value.dp, BlurredEdgeTreatment.Unbounded),
+                )
+                Icon(
+                    imageVector = MiuixIcons.Ok,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier
+                        .size(PILL_ICON)
+                        .graphicsLayer {
+                            alpha = checkAlpha.value
+                            scaleX = checkScale.value
+                            scaleY = checkScale.value
+                        },
+                )
+            }
+            // 右格：设置
+            Box(
+                Modifier.weight(1f).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Settings,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(PILL_ICON),
+                )
+            }
+        }
+
+        // 手势层必须是 content 的最后一个子项：命中测试从最上层往下，
+        // 放图标下面会被它们拦住；clickable 只消费 down，点击由 onTapAt 承接
+        Box(
+            Modifier
+                .matchParentSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {},
+                )
+                .then(pillPress.gestureModifier),
+        )
+    }
 }
 
 private object HomeUiState {
