@@ -1018,7 +1018,15 @@ static int cmd_test_run(const char *rescue, const char *target) {
     /* 和脚本版一样留一手：actiond 起不来就让 shell 版接着上 */
     if (pid < 0) {
         FILE *lf2 = fopen(p_action_out, "a");
-        if (lf2) { fprintf(lf2, "%s", L("fallback_shell")); fclose(lf2); }
+        if (lf2) {
+            char ts[16];
+            time_t now = time(NULL);
+            struct tm tm;
+            localtime_r(&now, &tm);
+            strftime(ts, sizeof ts, "[%H:%M:%S] ", &tm);
+            fprintf(lf2, "%s%s", ts, L("fallback_shell"));
+            fclose(lf2);
+        }
         char *argvs[] = {"sh", ash, "--test", (char *)target, NULL};
         pid = spawn_daemon(argvs, p_action_out);
         if (pid <= 0) {

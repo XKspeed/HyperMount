@@ -105,7 +105,7 @@ case "${1:-}" in
             fi
         fi
         if [ "$APID" = "0" ]; then
-            t fallback_shell >> "$ACTION_LOG"
+            printf '[%s] %s' "$(date +%H:%M:%S)" "$(t fallback_shell)" >> "$ACTION_LOG"
             nohup "$SYS_SH" "${MODDIR}/action-shell.sh" --test "$TARGET" \
                 >> "$ACTION_LOG" 2>&1 < /dev/null &
             APID=$!

@@ -98,7 +98,18 @@ object Logcat {
 
     private fun scriptFile(): String =
         cachePath("sui_test_${System.currentTimeMillis()}.sh")
-    private fun pidFile(): String = cachePath("sui_test.pid")
+
+    /**
+     * pid 文件放 files 目录 不放 cache。
+     *
+     * cache 随时可能被系统按「缓存」清掉（装大包时存储紧张最容易触发），
+     * 一旦被删，轮询会以为脚本已经结束、直接退出，日志块就永久停在安装那一行。
+     * files 目录不会被当缓存回收，代价只是卸载时一起删掉。
+     */
+    private fun pidFile(): String {
+        val dir = workDir()
+        return if (dir.isBlank()) "" else "$dir/sui_test.pid"
+    }
 
     fun runLog(): String {
         val dir = workDir()
@@ -120,6 +131,11 @@ object Logcat {
     const val DEFAULT_SIZE_KB = 5
     const val MIN_SIZE_KB = 1
     const val MAX_SIZE_KB = 10
+
+    /** 流水超过这么久没更新就认定脚本已经死了（抓取阶段最长静默 60 秒） */
+    private const val RUN_IDLE_MS = 150_000L
+    /** pid 文件消失后的宽限：这期间日志还在长就继续当运行中 */
+    private const val RUN_GRACE_MS = 15_000L
 
     /** @ 代表 $ 写脚本时不用一路转义 落盘前统一换回来 */
     private val SCRIPT_BODY: String = """
@@ -163,6 +179,58 @@ object Logcat {
         exec >>"@RUN" 2>&1
 
         log() { echo "[@(date +%H:%M:%S)] @1"; }
+
+        # 装包：pm 放后台跑 前台每 5 秒写一行进度 最多等 180 秒
+        # 之前直接 R=@(pm install ...) 会把输出全攒在变量里 pm 不返回就一行都不写
+        # 日志块因此停在「安装...」那行不动 看起来像卡死
+        # 现在安装期间持续有输出 结束时必定补一行「安装完成」或「安装未完成」
+        install_apk() {
+            _apk="@1"
+            _tag="@2"
+            _sz=@(stat -c%s "@_apk" 2>/dev/null || echo 0)
+            log "@_tag @((_sz / 1048576))MB"
+            _out="@RUN.install"
+            _rc="@RUN.install.rc"
+            rm -f "@_out" "@_rc"
+            _t0=@(date +%s)
+            if [ "@_sz" -gt 0 ]; then
+                ( pm install -r -d -t -S "@_sz" < "@_apk" > "@_out" 2>&1; echo @? > "@_rc" ) &
+            else
+                ( pm install -r -d -t "@_apk" > "@_out" 2>&1; echo @? > "@_rc" ) &
+            fi
+            _pm=@!
+            _waited=0
+            while kill -0 "@_pm" 2>/dev/null; do
+                sleep 1
+                _waited=@((_waited + 1))
+                [ -f "@_rc" ] && break
+                if [ "@_waited" -ge 180 ]; then
+                    log "安装超时 已等 180 秒 放弃等待"
+                    kill -9 "@_pm" 2>/dev/null
+                    break
+                fi
+                if [ @((_waited % 5)) -eq 0 ]; then
+                    log "安装中 已等待 @{_waited} 秒"
+                fi
+            done
+            wait "@_pm" 2>/dev/null
+            _cost=@(( @(date +%s) - _t0 ))
+            if [ ! -f "@_rc" ]; then
+                log "安装未完成 已等 @{_cost} 秒 继续抓取"
+                rm -f "@_out" "@_rc"
+                return 124
+            fi
+            _code=@(cat "@_rc" 2>/dev/null || echo 1)
+            _msg=@(cat "@_out" 2>/dev/null)
+            [ -z "@_msg" ] && _msg="(无输出)"
+            if [ "@_code" -eq 0 ]; then
+                log "安装完成 耗时 @{_cost} 秒"
+            else
+                log "安装失败 耗时 @{_cost} 秒 exit=@{_code}: @_msg"
+            fi
+            rm -f "@_out" "@_rc"
+            return "@_code"
+        }
 
         # 回滚守卫每轮重新计时：上一轮回滚过 不影响这一轮能不能再回滚
         # 只有本轮内已回滚过一次 才按 GUARD 拦住连环回滚
@@ -238,13 +306,8 @@ object Logcat {
                     log "距上次恢复 @LEFT 秒 未满 @GUARD 秒 跳过"
                     return 2
                 fi
-                log "开始装回救砖组件..."
-                SZ=@(stat -c%s "@RAPK" 2>/dev/null || echo 0)
-                if [ "@SZ" -gt 0 ]; then
-                    R=@(pm install -r -d -t -S "@SZ" < "@RAPK" 2>&1)
-                else
-                    R=@(pm install -r -d -t "@RAPK" 2>&1)
-                fi
+                log "开始装回救砖组件"
+                install_apk "@RAPK" "装回救砖组件"
                 RC=@?
                 if [ "@RC" -eq 0 ]; then
                     @(date +%s) > "@STATE"
@@ -255,7 +318,7 @@ object Logcat {
                     (sleep 3; killall com.android.systemui 2>/dev/null) &
                     return 0
                 fi
-                log "救砖失败 (exit=@RC): @R"
+                log "救砖失败 (exit=@RC)"
                 return 1
             fi
             rollback
@@ -371,15 +434,8 @@ object Logcat {
         logcat -c -b crash 2>/dev/null
 
         if [ -n "@TARGET_APK" ] && [ -f "@TARGET_APK" ]; then
-            log "安装待测apk..."
-            SZ=@(stat -c%s "@TARGET_APK" 2>/dev/null || echo 0)
-            if [ "@SZ" -gt 0 ]; then
-                R=@(pm install -r -d -t -S "@SZ" < "@TARGET_APK" 2>&1)
-            else
-                R=@(pm install -r -d -t "@TARGET_APK" 2>&1)
-            fi
+            install_apk "@TARGET_APK" "安装待测apk"
             RC=@?
-            log "待测apk安装结束 (exit=@RC): @R"
         else
             log "没有待测apk 跳过安装"
         fi
@@ -798,10 +854,17 @@ object Logcat {
         val pid = java.io.File(pidFile())
         val log = java.io.File(runLog())
         val text = tailLines(log, lines)
+        // 停止判定不能只看 pid：pid 文件可能被外力删掉 而脚本其实还在跑
+        // 所以按「结果行 / pid / 日志新鲜度」三者一起判：
+        //   有「结果:」= 正常收尾
+        //   pid 在 = 认为还在跑（但日志 150 秒没动静 说明脚本已经死了）
+        //   pid 没了 = 给 15 秒宽限 期间日志还在长就继续当运行中
+        val hasResult = text.contains("结果:")
+        val now = System.currentTimeMillis()
+        val age = if (log.exists()) now - log.lastModified() else 0L
+        val alive = age < RUN_IDLE_MS && (pid.exists() || age < RUN_GRACE_MS)
         val p = Poll(
-            // 脚本正常收尾会删 pid 文件；被强杀时 pid 会残留，
-            // 再用结尾那行「结果:」兜底，避免日志块永远显示「运行中」
-            running = pid.exists() && !text.contains("结果:"),
+            running = !hasResult && alive,
             size = java.io.File(file).let { if (it.exists()) it.length() else 0L },
             // 万一 logcat 的 stderr 漏进流水 也在这里挡掉 界面上只留步骤输出
             text = text.lineSequence()

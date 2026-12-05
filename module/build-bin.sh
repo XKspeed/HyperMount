@@ -2,11 +2,15 @@
 # ============================================================
 #  编译模块里的原生二进制
 #
-#  把 module/src 下每个 .c 编成 module/main/bin/<同名>：
-#    src/watchd.c  → bin/watchd    全局守护
-#    src/actiond.c → bin/actiond   救砖执行体
-#    src/ctl.c     → bin/ctl       控制命令（webctl + check）
-#  新增源文件不用改这个脚本。
+#  把 module/src 下的 .c 链成单个 module/main/bin/hm：
+#    src/watchd.c  → hm 的 watchd 入口   全局守护
+#    src/actiond.c → hm 的 actiond 入口  救砖执行体
+#    src/ctl.c     → hm 的 ctl 入口      控制命令（webctl + check）
+#    src/logd.c / probe.c / zip.c 同理
+#
+#  bin/ 下另放 73 字节同名外壳，exec hm 并把原路径交给它分发。
+#  六个 ELF 合成一个，省掉重复的动态段、重定位和 i18n 文案表。
+#  新增源文件在 hm_main.c 里登记一行分发即可。
 #
 #  用法:
 #    sh module/build-bin.sh          编 arm64 到 main/bin/
@@ -87,10 +91,8 @@ STRIP="${BIN}/llvm-strip"
 CC="${BIN}/aarch64-linux-android${API}-clang"
 [ -x "$CC" ] || { echo "错误: 找不到编译器 $CC"; exit 1; }
 
-# zip.c 用 zlib 的 raw deflate 压缩；把 NDK 自带的 libz.a 静态链进去，
-# 最终二进制只依赖 libc/libdl（Android 标配），不依赖 libz.so。
-LIBZ="${NDK}/toolchains/llvm/prebuilt/$(basename "${PREBUILT}")/sysroot/usr/lib/aarch64-linux-android/libz.a"
-[ -f "$LIBZ" ] || { echo "错误: 找不到 libz.a: $LIBZ"; exit 1; }
+# zip.c 的 raw deflate 用同目录的 deflate.h，不再静态链入 NDK 的 libz.a。
+# 六个入口现在链成一个 bin/hm，bin/ 下留同名外壳。
 
 if [ "$CHECK_ONLY" = "1" ]; then
     echo "OK NDK 可用"
@@ -99,32 +101,57 @@ fi
 
 mkdir -p "$OUT_DIR" || exit 1
 
+OBJ_DIR=$(mktemp -d "${TMPDIR:-/tmp}/hm-obj.XXXXXX") || exit 1
+trap 'rm -rf "$OBJ_DIR"' EXIT INT TERM
+
+CFLAGS="-Oz -fno-unwind-tables -fno-asynchronous-unwind-tables \
+-ffunction-sections -fdata-sections -fvisibility=hidden \
+-Wall -Wextra -Wno-unused-parameter -Wno-format-truncation"
+LDFLAGS="-Oz -s -Wl,--gc-sections -Wl,--icf=all -Wl,-z,noseparate-code"
+
 echo "编译（API ${API}，动态链接 bionic）:"
 _any=0
 for _src in "${SRC_DIR}"/*.c; do
     [ -f "$_src" ] || continue
-    _any=1
     _name=$(basename "$_src" .c)
-    _out="${OUT_DIR}/${_name}"
-    # zip.c 要额外链 libz.a；其余普通 .c 不链
-    _extra=""
-    [ "$_name" = "zip" ] && _extra="$LIBZ"
-    # -Os 体积优先；-fno-unwind-tables 省掉 unwind 段（这份代码不用 C++ 异常）
-    if ! "$CC" -Os -s -fno-unwind-tables -fno-asynchronous-unwind-tables \
-        -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation \
-        -o "$_out" "$_src" ${_extra}; then
+    [ "$_name" = "hm_main" ] && continue
+    _any=1
+    # -Dmain=xxx_main：各文件只导出 main，改名后链接进同一个 hm
+    if ! "$CC" $CFLAGS -Dmain="${_name}_main" -I"$SRC_DIR" \
+        -c -o "${OBJ_DIR}/${_name}.o" "$_src"; then
         echo "编译 ${_name} 失败"
         exit 1
     fi
-    [ -n "$STRIP" ] && "$STRIP" "$_out" 2>/dev/null
-    chmod 755 "$_out"
-    echo "  ${_name}  →  $(basename "$_out")  $(wc -c < "$_out") 字节"
 done
 
 if [ "$_any" = "0" ]; then
     echo "src/ 下没有 .c"
     exit 1
 fi
+
+if ! "$CC" $CFLAGS -I"$SRC_DIR" -c -o "${OBJ_DIR}/hm_main.o" "${SRC_DIR}/hm_main.c"; then
+    echo "编译 hm_main 失败"
+    exit 1
+fi
+
+if ! "$CC" $LDFLAGS -o "${OUT_DIR}/hm" "${OBJ_DIR}"/*.o; then
+    echo "链接 hm 失败"
+    exit 1
+fi
+[ -n "$STRIP" ] && "$STRIP" "${OUT_DIR}/hm" 2>/dev/null
+chmod 755 "${OUT_DIR}/hm"
+echo "  hm  →  $(wc -c < "${OUT_DIR}/hm") 字节"
+
+# 同名外壳：90 字节，把原路径交给 hm 分发，脚本调用点不用改
+for _n in actiond ctl logd probe watchd zip; do
+    cat > "${OUT_DIR}/${_n}" <<'WRAP'
+#!/system/bin/sh
+d=${0%/*}
+[ "$d" = "$0" ] && d=.
+exec "$d/hm" "$0" "$@"
+WRAP
+    chmod 755 "${OUT_DIR}/${_n}"
+done
 
 echo "完成: $OUT_DIR"
 ls -l "$OUT_DIR"

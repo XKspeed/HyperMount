@@ -59,7 +59,7 @@
 static char moddir[PATH_MAX];
 static char workdir[PATH_MAX];
 static char cfgdir[PATH_MAX];
-static char exe_path[PATH_MAX];
+static char p_self[PATH_MAX];
 
 static char p_state[PATH_MAX];
 static char p_out[PATH_MAX];
@@ -419,8 +419,8 @@ static void guard_main(void) {
         pid_t c = fork();
         if (c == 0) {
             setsid();
-            /* argv[0] 用完整路径，ps 里跟主进程长得一样，方便对 pid */
-            execl(exe_path, exe_path, "--dir", moddir, (char *)NULL);
+            /* 走 bin/watchd 外壳：它会把路径交给 hm 再分发回 watchd */
+            execl(p_self, p_self, "--dir", moddir, (char *)NULL);
             _exit(127);
         }
         /* 等它把 pid 写出来，最多 4 秒 */
@@ -518,7 +518,6 @@ static void resolve_dirs(const char *opt, const char *argv0) {
     } else if (argv0) {
         if (!realpath(argv0, exe)) snprintf(exe, sizeof exe, "%s", argv0);
     }
-    snprintf(exe_path, sizeof exe_path, "%s", exe);
 
     if (opt && *opt) {
         snprintf(moddir, sizeof moddir, "%s", opt);
@@ -542,6 +541,7 @@ static void resolve_dirs(const char *opt, const char *argv0) {
     join(p_stop, sizeof p_stop, workdir, "watch.stop");
     join(p_selfmark, sizeof p_selfmark, cfgdir, ".self_restart");
     join(p_shell, sizeof p_shell, moddir, "action-shell.sh");
+    join(p_self, sizeof p_self, moddir, "bin/watchd");   /* 自重启走外壳，不要直连 hm */
     join(p_actiond, sizeof p_actiond, moddir, "bin/actiond");
     join(p_logd, sizeof p_logd, moddir, "bin/logd");
 }

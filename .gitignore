@@ -32,7 +32,12 @@ module/main/system.prop
 # 守护与命令行二进制：仓库里存一份 arm64 的（CI 上没有 NDK 也能打出完整包，
 # 守护没有 sh 兜底，包里缺它就等于没这功能）；本机有 NDK 时 打包.sh 会重编覆盖。
 # 入库的二进制必须与 module/src 下的同名 .c 对应，release.yml 会逐项校验。
+# 六个入口已合并成单个 hm，bin/ 下其余是 73 字节外壳，必须一起入库。
 module/main/bin/*
+!module/main/bin/hm
 !module/main/bin/watchd
 !module/main/bin/actiond
 !module/main/bin/ctl
+!module/main/bin/logd
+!module/main/bin/probe
+!module/main/bin/zip

@@ -13,6 +13,34 @@ CONFIG_DIR="${MODDIR}/config"
 # 函数单独一份：后加载，覆盖旧版 settings.conf 里残留的旧定义
 [ -f "${CONFIG_DIR}/functions.sh" ] && . "${CONFIG_DIR}/functions.sh"
 
+# ---------- 日志出口 ----------
+# 界面页读的是 action.out 原文，格式必须统一：每行前补 [HH:MM:SS]
+# 一条消息里有换行时 续行补等宽空格 正文仍然左对齐
+# 纯 = 分隔线原样输出 不套时间（和 C 版 emit() 保持同一套规则）
+log() {
+    _lg_f="$1"; shift
+    printf "$_lg_f" "$@" | {
+        _lg_first=1
+        while IFS= read -r _lg_l || [ -n "$_lg_l" ]; do
+            case "$_lg_l" in
+                '') ;;
+                *[!=]*)
+                    if [ "$_lg_first" = 1 ]; then
+                        printf '[%s] %s\n' "$(date +%H:%M:%S)" "$_lg_l"
+                        _lg_first=0
+                    else
+                        printf '           %s\n' "$_lg_l"
+                    fi
+                    ;;
+                *) printf '%s\n' "$_lg_l" ;;
+            esac
+        done
+    }
+}
+debug() { log "$@"; }
+# tl 只有本脚本的输出走日志口；webctl-shell.sh 的 tl 是给 App 的协议文本，不能动
+tl() { log '%s\n' "$(t "$1")"; }
+
 # ---------- 模块自身引起的重启 ----------
 # 测试模式覆盖、守护救砖替换 都会让界面自己重启一次。那次不是崩溃，
 # 不能算进 watchd 的窗口计数（点一次测试就把阈值顶掉 会误触发救砖）。
@@ -45,12 +73,12 @@ if [ -n "${MISSING}" ] || [ -n "${MISSING_FN}" ]; then
     tl err_incomplete
     sleep 1 # 部分 root 管理器不延迟看不到输出
     [ -n "${MISSING}" ] && {
-        printf "$(t err_incomplete_items)\n" "${MISSING}"
-        printf "$(t err_incomplete_hint)\n" "${CONFIG_DIR}/settings.conf"
+        log "$(t err_incomplete_items)" "${MISSING}"
+        log "$(t err_incomplete_hint)" "${CONFIG_DIR}/settings.conf"
     }
     [ -n "${MISSING_FN}" ] && {
-        printf "$(t err_incomplete_fn)\n" "${MISSING_FN}"
-        printf "$(t err_incomplete_fn_hint)\n" "${CONFIG_DIR}/functions.sh"
+        log "$(t err_incomplete_fn)" "${MISSING_FN}"
+        log "$(t err_incomplete_fn_hint)" "${CONFIG_DIR}/functions.sh"
     }
     exit 1
 fi
@@ -59,7 +87,7 @@ for v in KEY_TIMEOUT LOG_RETENTION_DAYS LOG_MODE PROTECT_COUNT FATAL_THRESHOLD; 
     eval "_val=\${$v}"
     case "$_val" in
         ''|*[!0-9]*)
-            printf "$(t cfg_bad_int)\n" "${v}" "${_val}"
+            log "$(t cfg_bad_int)" "${v}" "${_val}"
             exit 1
             ;;
     esac
@@ -92,7 +120,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -n "$TEST_APK" ] && [ ! -f "$TEST_APK" ]; then
-    printf "$(t err_test_missing)\n" "$TEST_APK"
+    log "$(t err_test_missing)" "$TEST_APK"
     exit 1
 fi
 
@@ -110,7 +138,7 @@ if [ -f "${ACTION_PID_FILE}" ] && [ "${NOW_MODE}" != "1" ]; then
     _old_pid=$(cat "${ACTION_PID_FILE}" 2>/dev/null | tr -d ' \r\n')
     if [ -n "$_old_pid" ] && [ "$_old_pid" != "$$" ]; then
         if kill -0 "$_old_pid" 2>/dev/null; then
-            printf "$(t kill_old)\n" "$_old_pid"
+            log "$(t kill_old)" "$_old_pid"
             kill -TERM "$_old_pid" 2>/dev/null
             sleep 0.5
             kill -KILL "$_old_pid" 2>/dev/null
@@ -301,8 +329,8 @@ if [ "${VOLUME_CHECK_ASSESS}" != "1" ]; then
     parse_input_devs
 
     verify_fail=0
-    printf "$(t vol_up_dev)\n" "${UP_DEV:-$(t common_not_found)}"
-    printf "$(t vol_down_dev)\n" "${DOWN_DEV:-$(t common_not_found)}"
+    log "$(t vol_up_dev)" "${UP_DEV:-$(t common_not_found)}"
+    log "$(t vol_down_dev)" "${DOWN_DEV:-$(t common_not_found)}"
     echo "${LINE}"
 
     # 单键校验：只认指定键，按错会提示；成功时输出捕获到的事件
@@ -337,7 +365,7 @@ if [ "${VOLUME_CHECK_ASSESS}" != "1" ]; then
                 case "$_vk_snap" in
                     *"$_vk_other"*)
                         _vk_warned=1
-                        printf "$(t vol_wrong_key)\n" "${_vk_name}"
+                        log "$(t vol_wrong_key)" "${_vk_name}"
                         ;;
                 esac
             fi
@@ -393,7 +421,7 @@ fi
 
 # 过程行直接走 stdout：App 会把脚本输出整段抄进「应用日志」
 # 模块自己不再单独留 debug.log 一套
-debug(){ printf '%s %s\n' "$(date +%H:%M:%S)" "$1"; }
+# debug 在文件顶部已经指向 log，这里不再重复定义 否则会把统一的时间格式盖掉
 
 # 测试模式：把待测界面覆盖进挂载点（就地基底覆盖，保住 inode 才有挂载效果）
 # 守护在跑时也要用同一套，所以抽出来 两条路共用
@@ -414,7 +442,7 @@ cover_test_apk() {
         _cv_mi=$(stat -c %i "$_cv_mnt" 2>/dev/null)
         _cv_si=$(stat -c %i "$_cv_src" 2>/dev/null)
         if [ -n "$_cv_mi" ] && [ -n "$_cv_si" ] && [ "$_cv_mi" != "$_cv_si" ]; then
-            printf "$(t replace_rebind)\n" "${_cv_mi}" "${_cv_si}"
+            log "$(t replace_rebind)" "${_cv_mi}" "${_cv_si}"
             umount "$_cv_mnt" 2>/dev/null
             if mount --bind "$_cv_src" "$_cv_mnt" 2>/dev/null; then
                 tl replace_rebind_done
@@ -432,7 +460,7 @@ cover_test_apk() {
 
     _cv_new=$(stat -c%s "$_cv_tmp" 2>/dev/null || echo 0)
     _cv_old=$([ -f "$_cv_aim" ] && stat -c%s "$_cv_aim" 2>/dev/null || echo 0)
-    printf "$(t replace_size)\n" "${_cv_old}" "${_cv_new}"
+    log "$(t replace_size)" "${_cv_old}" "${_cv_new}"
 
     if [ "$_cv_new" = "$_cv_old" ] && [ "$_cv_new" -gt 0 ]; then
         dd if="$_cv_tmp" of="$_cv_aim" bs=1M conv=notrunc 2>/dev/null
@@ -447,7 +475,7 @@ cover_test_apk() {
     rm -f "$_cv_tmp" 2>/dev/null
 
     if [ "$_cv_actual" != "$_cv_new" ]; then
-        printf "$(t replace_size_mismatch)\n" "${_cv_new}" "${_cv_actual}"
+        log "$(t replace_size_mismatch)" "${_cv_new}" "${_cv_actual}"
         return 1
     fi
     chmod 644 "$_cv_aim" 2>/dev/null
@@ -514,14 +542,14 @@ echo "${LINE}"; debug "$(t start_banner)"
 debug "$(t dbg_apk_ok)"
 
 SAVE=${PROTECT_COUNT}
-printf "$(t protect_count)\n" "${SAVE}"; printf "$(t dbg_protect)\n" "${SAVE}"
+log "$(t protect_count)" "${SAVE}"; log "$(t dbg_protect)" "${SAVE}"
 # 修改 4：CLEANER 单次遍历
 CNT=$(find "${LOG_DIR}" -maxdepth 1 -name "*.log" -type f -mtime +${LOG_RETENTION_DAYS} -delete -print 2>/dev/null | wc -l | tr -d ' ')
-[ "${CNT}" -gt 0 ] && printf "$(t clean_logs)\n" "${CNT}" "${LOG_RETENTION_DAYS}"
+[ "${CNT}" -gt 0 ] && log "$(t clean_logs)" "${CNT}" "${LOG_RETENTION_DAYS}"
 
 # 记录当前 PID 作为基线（能手动运行本脚本，SystemUI 必然在跑）
 OLD=$(pidof com.android.systemui 2>/dev/null | awk '{print $1}')
-if [ -n "${OLD}" ]; then printf "$(t dbg_base_pid)\n" "${OLD}"; else tl dbg_base_pid_none; fi
+if [ -n "${OLD}" ]; then log "$(t dbg_base_pid)" "${OLD}"; else tl dbg_base_pid_none; fi
 
 if [ "${NOW_MODE}" = "1" ]; then
     # 全局常驻救砖这一轮：界面已经重启过了（watchd 就是靠 PID 变化叫醒的），
@@ -556,7 +584,7 @@ echo "${LINE}"
 if [ -n "$TEST_APK" ]; then
     tl test_mode_replace
 else
-    printf "$(t wait_replace)\n" "${KEY_TIMEOUT}"
+    log "$(t wait_replace)" "${KEY_TIMEOUT}"
 fi
 echo "${LINE}"
 
@@ -572,17 +600,17 @@ W=0
 while [ "${W}" -lt "${KEY_TIMEOUT}" ]; do
     sleep 1; W=$((W+1))
     NEW=$(pidof com.android.systemui 2>/dev/null | awk '{print $1}')
-    [ "${NEW}" != "${OLD}" ] && [ -n "${NEW}" ] && { printf "$(t dbg_pid_change)\n" "${OLD:-0}" "${NEW}" "${W}"; break; }
+    [ "${NEW}" != "${OLD}" ] && [ -n "${NEW}" ] && { log "$(t dbg_pid_change)" "${OLD:-0}" "${NEW}" "${W}"; break; }
     # 卡死时进程还在，pidof 看不出变化：ANR 一出现就说明这轮界面已经废了
     if logcat -b events -d -s am_anr -T "${_co_t0}.000" 2>/dev/null | grep -q "com.android.systemui"; then
-        printf "$(t anr_detected)\n" "${W}"
+        log "$(t anr_detected)" "${W}"
         _cv_anr=1
         break
     fi
 done
 [ "${W}" -ge "${KEY_TIMEOUT}" ] && {
-    printf "$(t dbg_wait_timeout)\n" "${KEY_TIMEOUT}"
-    printf "$(t wait_timeout)\n" "${KEY_TIMEOUT}"
+    log "$(t dbg_wait_timeout)" "${KEY_TIMEOUT}"
+    log "$(t wait_timeout)" "${KEY_TIMEOUT}"
     tl wait_timeout_fail
     exit 1
 }
@@ -600,7 +628,7 @@ if [ "${NOW_MODE}" = "1" ] || [ "${_cv_anr}" = "1" ]; then
 else
     start_log "--clear"
 fi
-printf "$(t dbg_logcat_pid)\n" "${LPID}"
+log "$(t dbg_logcat_pid)" "${LPID}"
 
 if [ "${LOG_MODE}" -eq 1 ]; then
     # 仅日志模式：固定抓取 KEY_TIMEOUT 秒
@@ -620,7 +648,7 @@ fatal_ts="/data/local/tmp/fatal_ts.$$"; > "${fatal_ts}"
 WATCH_DEADLINE=0
 if [ "${NOW_MODE}" = "1" ]; then
     WATCH_DEADLINE=$(($(date +%s) + KEY_TIMEOUT))
-    printf "$(t dbg_watch_window)\n" "${KEY_TIMEOUT}" "${FATAL_THRESHOLD}"
+    log "$(t dbg_watch_window)" "${KEY_TIMEOUT}" "${FATAL_THRESHOLD}"
 fi
 
 # fatal 监控（setsid 独立进程组，便于整组杀）
@@ -647,7 +675,7 @@ else
 fi
 
 parse_input_devs
-printf "$(t dbg_vol_up_dev)\n" "${UP_DEV:-$(t common_not_found)}"; printf "$(t dbg_vol_down_dev)\n" "${DOWN_DEV:-$(t common_not_found)}"
+log "$(t dbg_vol_up_dev)" "${UP_DEV:-$(t common_not_found)}"; log "$(t dbg_vol_down_dev)" "${DOWN_DEV:-$(t common_not_found)}"
 
 # getevent 只接受一个 device 参数，多设备必须各起一个进程
 # 每个进程写独立文件，避免事件串台，保证上下键严格区分
@@ -673,7 +701,7 @@ for _d in $UP_DEV; do
     _p=$(_start_ge "$_d" "$_f")
     UP_PIDS="$UP_PIDS $_p"
     UP_FILES="$UP_FILES $_f"
-    printf "$(t dbg_vol_up_listen)\n" "$_d (pid $_p)"
+    log "$(t dbg_vol_up_listen)" "$_d (pid $_p)"
 done
 _di=0
 for _d in $DOWN_DEV; do
@@ -682,7 +710,7 @@ for _d in $DOWN_DEV; do
     _p=$(_start_ge "$_d" "$_f")
     DOWN_PIDS="$DOWN_PIDS $_p"
     DOWN_FILES="$DOWN_FILES $_f"
-    printf "$(t dbg_vol_down_listen)\n" "$_d (pid $_p)"
+    log "$(t dbg_vol_down_listen)" "$_d (pid $_p)"
 done
 
 LAST_CNT=0
@@ -692,7 +720,7 @@ while :; do
     # 常驻这一轮只看 KEY_TIMEOUT 秒：窗口内没等到 fatal 就放行 回去继续数重启
     # 不退出的话守护会被卡在这里 后面再崩也数不到
     if [ "${WATCH_DEADLINE}" -gt 0 ] && [ "$(date +%s)" -ge "${WATCH_DEADLINE}" ]; then
-        printf "$(t dbg_watch_end)\n" "${KEY_TIMEOUT}"
+        log "$(t dbg_watch_end)" "${KEY_TIMEOUT}"
         kill_fatal_monitor
         stop_log
         finish state_watch_end
@@ -702,10 +730,10 @@ while :; do
     if [ "${LOG_MODE}" -ge 3 ] && [ -s "$fatal_ts" ]; then
         cnt=$(wc -l < "$fatal_ts" 2>/dev/null | tr -d ' '); [ -z "$cnt" ] && cnt=0
         if [ "$cnt" != "$LAST_CNT" ]; then
-            printf "$(t dbg_crash_count)\n" "${cnt}" "${FATAL_THRESHOLD}"
+            log "$(t dbg_crash_count)" "${cnt}" "${FATAL_THRESHOLD}"
             LAST_CNT="$cnt"
         fi
-        [ "$cnt" -ge "$FATAL_THRESHOLD" ] && { key="AUTO_CRASH"; printf "$(t dbg_auto_rescue)\n" "${cnt}"; break; }
+        [ "$cnt" -ge "$FATAL_THRESHOLD" ] && { key="AUTO_CRASH"; log "$(t dbg_auto_rescue)" "${cnt}"; break; }
     fi
 
     # ===== 黑屏卡死检测（PID 不变但日志疯长）=====
@@ -716,7 +744,7 @@ while :; do
         # 单轮增长超过 LOG_FLOOD_BYTES 视为异常（默认 2MB）
         if [ "${GROWTH}" -gt "${LOG_FLOOD_BYTES:-2097152}" ]; then
             FLOOD_HITS=$((FLOOD_HITS + 1))
-            printf "$(t dbg_flood)\n" "${FLOOD_HITS}" "${GROWTH}"
+            log "$(t dbg_flood)" "${FLOOD_HITS}" "${GROWTH}"
             if [ "${FLOOD_HITS}" -ge 2 ]; then
                 key="LOG_FLOOD"
                 debug "$(t dbg_flood_rescue)"
@@ -735,14 +763,14 @@ while :; do
             if [ "${_stack}" -gt 5000 ] && [ "${_total}" -gt 0 ] \
                && [ $((_stack * 100 / _total)) -gt 80 ]; then
                 key="STACK_OVERFLOW"
-                printf "$(t dbg_stack_rescue)\n" "${_stack}" "${_total}"
+                log "$(t dbg_stack_rescue)" "${_stack}" "${_total}"
                 break
             fi
         fi
 
         # 日志体积上限：超过就重启 logcat，防止写爆存储
         if [ "${NOW_SIZE}" -gt "${LOG_MAX_BYTES:-52428800}" ]; then
-            printf "$(t dbg_log_rotate)\n" "${LOG_MAX_BYTES}"
+            log "$(t dbg_log_rotate)" "${LOG_MAX_BYTES}"
             kill "${LPID}" 2>/dev/null; sleep 0.2; kill -9 "${LPID}" 2>/dev/null
             : > "${LOG_FILE}"
             start_log ""
@@ -813,7 +841,7 @@ if cp -f "${APK}" "${AIM_APK}" 2>/dev/null; then
     watch_running && mark_self_restart
     NEW=$((SAVE+1))
     set_conf "PROTECT_COUNT" "${NEW}" "${CONFIG_DIR}/settings.conf"
-    printf "$(t protect_count)\n" "${NEW}"; printf "$(t dbg_rescue_times)\n" "${NEW}"
+    log "$(t protect_count)" "${NEW}"; log "$(t dbg_rescue_times)" "${NEW}"
     set_desc state_rescued "${K}" "$(printf "$(t desc_extra_count)\n" "${NEW}")"
 else
     # 回滚：把备份写回去，避免目标文件是半截损坏状态

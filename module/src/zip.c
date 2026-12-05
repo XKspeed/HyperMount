@@ -6,13 +6,14 @@
  * 即：递归把当前目录下所有普通文件/目录打进 zip，静默，一级压缩。
  *
  * 为什么不用系统的 zip：toybox / Magisk busybox 都不带 zip applet，
- * 所以模块必须自带一个。这里用 NDK 自带 zlib（静态链入）编动态版，
- * 只依赖 libc + libdl（Android 标配），体积 ~59KB。
+ * 所以模块必须自带一个。压缩用自带的 deflate.h（fixed Huffman + LZ77），
+ * 不再静态链入 libz.a——zlib 的 deflate 目标文件含三种策略和动态树构建，
+ * 我们只用得到 fixed 那一支。
  *
  * ZIP 结构：
  *   [local file header + 数据] ... [central directory] ... [EOCD]
- * 用 zlib raw deflate（deflateInit2 窗口 -15）对应 zip 的 deflate(8)，
- * 压缩等级 Z_BEST_SPEED（一级，和旧版一致）。目录写成 store 空条目。
+ * 产出标准 raw deflate 流，对应 zip 的 deflate(8)，
+ * 压缩率与 zlib level 1 基本一致。目录写成 store 空条目。
  *
  * 大文件（MiuiSystemUI.apk 可达几十 MB、本身已压缩、一级 deflate 压不动）
  * 必须流式处理：先写 crc/csize/usize=0 的 local header 占位，边压边把数据
@@ -31,7 +32,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <zlib.h>
+#include "deflate.h"
 
 #define DOS_TIME 0
 #define DOS_DATE 0x0021
@@ -88,38 +89,19 @@ static void write_file(FILE *out, const char *path, const char *zname,
 
     int fd = open(path, O_RDONLY);
     if (fd < 0) { fprintf(stderr, "zip: 打不开 %s\n", path); exit(2); }
-    z_stream zs;
-    memset(&zs, 0, sizeof zs);
-    if (deflateInit2(&zs, 1, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
-        fprintf(stderr, "zip: deflateInit 失败\n"); exit(2);
-    }
-    uint32_t crc = 0, total = 0, comp = 0;
+    df_t df;
+    df_init(&df, out, cmp, IO_BUF);
+    uint32_t crc = 0, total = 0;
     ssize_t n;
     while ((n = read(fd, in, IO_BUF)) > 0) {
-        crc = (uint32_t)crc32(crc, in, (unsigned)n);
+        crc = df_crc32(crc, in, (size_t)n);
         total += (uint32_t)n;
-        zs.next_in = in; zs.avail_in = (unsigned)n;
-        do {
-            zs.next_out = cmp; zs.avail_out = IO_BUF;  /* 每次全新缓冲 */
-            int r = deflate(&zs, Z_NO_FLUSH);
-            if (r != Z_OK) { fprintf(stderr, "zip: deflate 失败\n"); exit(2); }
-            size_t produced = IO_BUF - zs.avail_out;
-            if (produced) wr(out, cmp, produced);       /* 立即写走，不累积 */
-            comp += (uint32_t)produced;
-        } while (zs.avail_in > 0 || zs.avail_out == 0);
+        df_write(&df, in, (size_t)n);   /* 边压边写，不累积 */
     }
     close(fd);
-    zs.next_in = NULL; zs.avail_in = 0;
-    for (;;) {
-        zs.next_out = cmp; zs.avail_out = IO_BUF;
-        int r = deflate(&zs, Z_FINISH);
-        size_t produced = IO_BUF - zs.avail_out;
-        if (produced) wr(out, cmp, produced);
-        comp += (uint32_t)produced;
-        if (r == Z_STREAM_END) break;
-        if (r != Z_OK) { fprintf(stderr, "zip: deflate finish 失败\n"); exit(2); }
-    }
-    deflateEnd(&zs);
+    df_finish(&df);
+    uint32_t comp = df_out(&df);
+    df_free(&df);
 
     /* 回填 local header @14 crc / @18 csize / @22 usize */
     long end = ftello(out);

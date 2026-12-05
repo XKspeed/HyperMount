@@ -123,27 +123,74 @@ static volatile sig_atomic_t want_exit = 0;
 
 /* ---------------- 小工具 ---------------- */
 
-static void debug(const char *fmt, ...) {
-    char ts[32];
+/* 唯一的日志出口：每行前补 [HH:MM:SS]
+ * 一条消息里有换行时 续行补等宽空格 正文仍然左对齐
+ * 纯分隔线（settings.conf 的 LINE）原样输出 不套时间 */
+static void emit(const char *fmt, va_list ap) {
+    char ts[16];
     time_t t = time(NULL);
     struct tm tm;
     localtime_r(&t, &tm);
-    strftime(ts, sizeof ts, "%H:%M:%S", &tm);
-    printf("%s ", ts);
+    strftime(ts, sizeof ts, "[%H:%M:%S] ", &tm);
+    size_t pad = strlen(ts);
+
+    va_list cp;
+    va_copy(cp, ap);
+    int n = vsnprintf(NULL, 0, fmt, cp);
+    va_end(cp);
+    if (n < 0) return;
+    char *buf = malloc((size_t)n + 1);
+    if (!buf) return;
+    vsnprintf(buf, (size_t)n + 1, fmt, ap);
+    /* 末尾换行不额外占一行 */
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
+
+    size_t line_len = cfg.line[0] ? strlen(cfg.line) : 0;
+    const char *p = buf;
+    int first = 1;
+    while (1) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len && line_len && len == line_len && !strncmp(p, cfg.line, len)) {
+            fwrite(p, 1, len, stdout);
+            fputc('\n', stdout);
+        } else if (len == 0) {
+            fputc('\n', stdout);
+        } else {
+            if (first) {
+                fputs(ts, stdout);
+                first = 0;
+            } else {
+                for (size_t k = 0; k < pad; k++) fputc(' ', stdout);
+            }
+            fwrite(p, 1, len, stdout);
+            fputc('\n', stdout);
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    free(buf);
+    fflush(stdout);
+}
+
+static void debug(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vprintf(fmt, ap);
+    emit(fmt, ap);
     va_end(ap);
-    printf("\n");
-    fflush(stdout);
 }
 
 static void out(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vprintf(fmt, ap);
+    emit(fmt, ap);
     va_end(ap);
-    printf("\n");
+}
+
+/* 不加时间的原样输出：只给 ##HANDOFF 这类给脚本 grep 的协议行用 */
+static void raw(const char *s) {
+    fputs(s, stdout);
+    fputc('\n', stdout);
     fflush(stdout);
 }
 
@@ -1407,7 +1454,7 @@ int main(int argc, char **argv) {
                 out(L("watch_done_handoff"));
                 // 交接标记：ctl / webctl.sh 靠它判断「这一轮是交给守护了」，
                 // 不能用文案做判定 —— 文案会跟着语言变
-                out("##HANDOFF");
+                raw("##HANDOFF");
                 out(L("watch_done_hint"));
                 debug(L("dbg_test_replace_only"));
                 cleanup();

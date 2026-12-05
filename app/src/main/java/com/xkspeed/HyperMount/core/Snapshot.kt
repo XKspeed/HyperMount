@@ -144,11 +144,11 @@ object Snapshots {
         // 老快照先搬进私有目录（含元数据 path 重写）
         migrateLegacy(context)
         // 私有目录 App 自己就能读，不再绕存储权限 / root
+        // 目录都读不出来（null）才当作「状态未知」；空目录说明文件确实被清了
         val present = dir(context).listFiles()
             ?.filter { it.isFile }
             ?.map { it.absolutePath }
             ?.toSet()
-            .orEmpty()
 
         items = runCatching {
             val f = metaFile(context)
@@ -168,8 +168,8 @@ object Snapshots {
                 )
             }.filter { it.id.isNotBlank() && it.path.isNotBlank() }
         }.getOrDefault(emptyList())
-            // 一条都没列出来多半是 root 还没就绪 别把整页标成「文件已丢失」
-            .map { if (present.isEmpty()) it else it.copy(missing = it.path !in present) }
+            // 列不出来才保留原判定；列得出来就按实际标记，删掉的快照不该再给「设为救砖」
+            .map { if (present == null) it else it.copy(missing = it.path !in present) }
             .sortedByDescending { it.time }
     }
 
@@ -298,31 +298,61 @@ object Snapshots {
      * 公开入口：主页「救砖组件」选择器也走同一套加固副本，
      * 避免它直接把 componentRescue 指向可能被删的快照本体。
      */
-    fun rescueCopyPath(context: Context, snap: Snapshot): String? = pinCopy(context, snap)
+    suspend fun rescueCopyPath(context: Context, snap: Snapshot): String? = pinCopy(context, snap)
 
-    private fun pinCopy(context: Context, snap: Snapshot): String? = runCatching {
-        val dir = rescueCopyDir(context)
-        val prefix = if (snap.kind == KIND_PLUGIN) "plugin-" else "systemui-"
-        val name = prefix + File(snap.path).name
-        val dst = File(dir, name)
-        val tmp = File(dir, "$name.part")
-        tmp.delete()
-        File(snap.path).inputStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
-        if (tmp.length() <= 0L) {
-            tmp.delete()
-            return@runCatching null
+    /**
+     * 加固副本：root 复制为主，App 自己读兜底。
+     *
+     * 快照是从模块挂载点或 /data 更新层抓下来的，可能是 root:root 600：
+     * root 探得到、App 自己打不开，纯 Java 复制会直接失败。
+     */
+    private suspend fun pinCopy(context: Context, snap: Snapshot): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = rescueCopyDir(context)
+                val prefix = if (snap.kind == KIND_PLUGIN) "plugin-" else "systemui-"
+                val name = prefix + File(snap.path).name
+                val dst = File(dir, name)
+                val tmp = File(dir, "$name.part")
+                tmp.delete()
+
+                // 复制顺带把属主改回 App：之后清理、改名都不用再借 root
+                val uid = android.os.Process.myUid()
+                val out = Root.exec(
+                    "cp -f ${Root.q(snap.path)} ${Root.q(tmp.absolutePath)} 2>&1 && " +
+                        "chown $uid:$uid ${Root.q(tmp.absolutePath)} && " +
+                        "chmod 600 ${Root.q(tmp.absolutePath)} && " +
+                        "stat -c%s ${Root.q(tmp.absolutePath)} 2>/dev/null",
+                )
+                val copied = out.lineSequence()
+                    .map { it.trim() }
+                    .lastOrNull { it.toLongOrNull() != null }
+                    ?.toLongOrNull() ?: 0L
+                if (copied <= 0L) {
+                    // root 这条路不通，按 App 自己的权限再试一次
+                    tmp.delete()
+                    File(snap.path).inputStream().use { input ->
+                        tmp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                if (!tmp.isFile || tmp.length() <= 0L) {
+                    tmp.delete()
+                    return@runCatching null
+                }
+                // 清掉同种旧副本（含可能残留的 .part），再让新副本就位
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.startsWith(prefix) && f.absolutePath != dst.absolutePath) f.delete()
+                }
+                if (dst.exists()) dst.delete()
+                if (!tmp.renameTo(dst)) {
+                    tmp.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+                    tmp.delete()
+                }
+                if (dst.isFile && dst.length() > 0L) dst.absolutePath else null
+            }.onFailure {
+                AppLog.w("快照", "加固副本失败 ${snap.name}: ${it.javaClass.simpleName} ${it.message}")
+            }.getOrNull()
         }
-        // 清掉同种旧副本（含可能残留的 .part），再让新副本就位
-        dir.listFiles()?.forEach { f ->
-            if (f.isFile && f.name.startsWith(prefix) && f.absolutePath != dst.absolutePath) f.delete()
-        }
-        if (dst.exists()) dst.delete()
-        if (!tmp.renameTo(dst)) {
-            tmp.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
-            tmp.delete()
-        }
-        if (dst.isFile && dst.length() > 0L) dst.absolutePath else null
-    }.getOrNull()
 
     /**
      * 设为救砖包

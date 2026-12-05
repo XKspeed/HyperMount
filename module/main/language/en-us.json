@@ -228,8 +228,8 @@
   "inst_no_logd": "WARN bin/logd missing, log capture falls back to per-caller",
   "inst_engine_c": "  Engine ready, shell fallback removed",
   "inst_engine_shell": "  Native engine unavailable, shell fallback kept",
-  "inst_failed": "Install script failed, reflash or use another module manager",
-  "inst_done": "Install complete!",
+  "inst_failed": "  Install script failed, reflash or use another module manager",
+  "inst_done": "  Install complete!",
   "inst_done_live": "  Scripts and config took effect in place, no reboot needed",
   "inst_done_ui": "  SystemUI still uses the mounted APK, reboot only to swap it"
 }

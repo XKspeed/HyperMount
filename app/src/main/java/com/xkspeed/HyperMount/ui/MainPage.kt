@@ -453,7 +453,7 @@ fun MainPage(
                                             color = when {
                                                 isErrorLine(line) ->
                                                     MiuixTheme.colorScheme.error
-                                                line.contains("回滚成功") || line.contains("安装结束") ->
+                                                line.contains("回滚成功") || line.contains("安装完成") ->
                                                     MiuixTheme.colorScheme.primary
                                                 else -> MiuixTheme.colorScheme.onSurface
                                             },
@@ -595,14 +595,17 @@ fun MainPage(
         onDismiss = { showRescuePick = false },
         onPick = { snap ->
             // 先存一份私有加固副本，避免快照本体被删后救砖失效
-            val pin = Snapshots.rescueCopyPath(context, snap)
-            if (pin != null) {
-                LogConfig.componentRescue = pin
-                LogConfig.autoReplace = true
-                LogConfig.save(context)
-                showRescuePick = false
-            } else {
-                scope.launch { UiFeedback.toast(t("加固副本失败", "Failed to save the rescue copy")) }
+            // 复制要走 root 且文件上百兆，不能压在点击回调所在的主线程上
+            showRescuePick = false
+            scope.launch {
+                val pin = Snapshots.rescueCopyPath(context, snap)
+                if (pin != null) {
+                    LogConfig.componentRescue = pin
+                    LogConfig.autoReplace = true
+                    LogConfig.save(context)
+                } else {
+                    UiFeedback.toast(t("加固副本失败 详见应用日志", "Failed to save the rescue copy — see the app log"))
+                }
             }
         },
         onClear = {
@@ -679,6 +682,7 @@ private object MainUiState {
 /** 失败判定统一一份：中文、英文、以及 pm install 的非零返回码 */
 internal fun isErrorLine(line: String): Boolean =
     line.contains("失败") || line.contains("错误") || line.contains("中止") ||
+        line.contains("超时") ||
         line.contains("FAIL") || line.contains("Failure") || line.contains("Exception") ||
         Regex("""exit=[1-9]""").containsMatchIn(line)
 
