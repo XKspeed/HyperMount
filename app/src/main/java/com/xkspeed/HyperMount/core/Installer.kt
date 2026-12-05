@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.StrictMode
+import androidx.core.content.FileProvider
 import com.xkspeed.HyperMount.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,16 +34,25 @@ object Installer {
      * App 进程写不了 /sdcard/Download（Android 11 起），只能借 root 搬；
      * chmod 644 是给没 root 的安装器留一条读的路。
      *
+     * @param oldPath 上一次下载落的那份，搬到新文件后顺手删掉，免得用户手动选到旧包
      * @return 公共路径；失败返回 null
      */
-    suspend fun publish(src: File, name: String): String? = withContext(Dispatchers.IO) {
-        val dest = "$PUBLIC_DIR/$name"
-        val out = Root.exec(
-            "mkdir -p \"$PUBLIC_DIR\" && cp -f \"${src.absolutePath}\" \"$dest\" " +
-                "&& chmod 644 \"$dest\" && echo HYPERMOUNT_CP_OK",
-        )
-        if (out.lineSequence().any { it.trim() == "HYPERMOUNT_CP_OK" }) dest else null
-    }
+    suspend fun publish(src: File, name: String, oldPath: String? = null): String? =
+        withContext(Dispatchers.IO) {
+            val dest = "$PUBLIC_DIR/$name"
+            // 旧那份先删：同名覆盖时安装器可能拿到旧 inode，装完还是上一版
+            val clean = if (!oldPath.isNullOrBlank() && oldPath != dest) {
+                "rm -f \"$oldPath\" 2>/dev/null; "
+            } else {
+                ""
+            }
+            val out = Root.exec(
+                clean + "mkdir -p \"$PUBLIC_DIR\" && rm -f \"$dest\" && " +
+                    "cp -f \"${src.absolutePath}\" \"$dest\" && chmod 644 \"$dest\" " +
+                    "&& echo HYPERMOUNT_CP_OK",
+            )
+            if (out.lineSequence().any { it.trim() == "HYPERMOUNT_CP_OK" }) dest else null
+        }
 
     /**
      * 用真实路径（file://）拉起系统安装器。
@@ -90,6 +100,51 @@ object Installer {
             true
         }.getOrDefault(false)
     }
+
+    /**
+     * 能接收 zip 并直接进「安装模块」确认的 root 管理器。
+     *
+     * Magisk 系（含 Alpha / Kitsune）的应用清单里没有 zip 的 VIEW 过滤，
+     * 拉起来只会打开首页，不会装包，所以不列进来。
+     * KernelSU 及其分支只认 content:// + application/zip。
+     */
+    private val KSU_MANAGERS = listOf(
+        "me.weishu.kernelsu",
+        "com.rifsxd.ksunext",
+        "com.sukisu.ultra",
+        "shirkneko.zako.sukisu",
+        "com.resukisu.resukisu",
+    )
+
+    /** 设备上装了哪个 KSU 系管理器；都没装返回 null */
+    fun ksuManager(context: Context): String? = KSU_MANAGERS.firstOrNull { pkg ->
+        runCatching {
+            context.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.PackageInfoFlags.of(0L))
+        }.isSuccess
+    }
+
+    /**
+     * 把模块 zip 直接交给 KSU 系管理器安装。
+     *
+     * 包要放在 App 自己的目录里再用 FileProvider 共享：KSU 只认 content://，
+     * 而 /sdcard/Download 下那份 App 自己没权限读，给不出可用的 URI。
+     */
+    fun openKsuInstaller(context: Context, src: File): Boolean = runCatching {
+        val pkg = ksuManager(context) ?: return false
+        val dir = File(context.filesDir, "share").apply { mkdirs() }
+        val shared = File(dir, src.name)
+        // 卡片上再点「打开」时传进来的可能就是这份副本，别自己拷自己
+        if (shared.absolutePath != src.absolutePath) src.copyTo(shared, overwrite = true)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shared)
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/zip")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                setPackage(pkg)
+            },
+        )
+        true
+    }.getOrDefault(false)
 
     private fun disableFileUriCheck() {
         // 隐藏方法 反射拿不到（或哪天真被删了）就把 VM policy 换成只记日志的 一样不会崩

@@ -320,10 +320,21 @@ fun App() {
     var moduleStage by remember { mutableStateOf<UpdateStage>(UpdateStage.Idle) }
 
     /** 模块包下载完后弹「打开方式」chooser，让用户自己挑 MT 管理器之类去刷 */
-    fun openModuleZip(path: String) {
-        val ok = Installer.openWith(context, path)
+    /**
+     * 打开下好的模块包。
+     *
+     * 装了 KSU 系管理器就直接把 zip 交给它进安装确认；Magisk 没有 zip 的 VIEW
+     * 入口（拉起来只到首页），仍走「选择打开方式」让用户自己在管理器里选。
+     *
+     * [src] 是 App 私有目录里那份原件：KSU 只认 content://，公共目录那份 App 读不到。
+     */
+    fun openModuleZip(path: String, src: File? = null) {
+        val reached = src != null && Installer.openKsuInstaller(context, src)
         moduleStage = UpdateStage.Saved(path)
-        if (!ok) toast(context, t("没有能打开 zip 的应用 包在 $path", "No app can open the zip — saved at $path"))
+        if (!reached) {
+            val ok = Installer.openWith(context, path)
+            if (!ok) toast(context, t("没有能打开 zip 的应用 包在 $path", "No app can open the zip — saved at $path"))
+        }
     }
 
     /**
@@ -367,10 +378,15 @@ fun App() {
             appStage = UpdateStage.Probing(0, 1)
             // 文件名直接用 GitHub 上的附件名（HyperMount-1.6.0.apk）
             // 与模块 zip 同一套规则：下到公共目录后一眼认得出是哪个包、哪个版本。
-            // 清单里的 url 始终指向 GitHub，镜像只换前缀不换尾段
-            val name = info.url.substringAfterLast('/').substringBefore('?')
+            // 清单里的 url 始终指向 GitHub，镜像只换前缀不换尾段。
+            // 内测资产名固定（HyperMount-internal.apk），同名覆盖时安装器可能拿到
+            // 上一版的文件，装完还是旧包；带上构建号，每版落到不同名字。
+            val base = info.url.substringAfterLast('/').substringBefore('?')
                 .takeIf { it.endsWith(".apk", ignoreCase = true) }
                 ?: "HyperMount-${Update.label(info)}.apk"
+            val buildTag = info.buildId.trim()
+            val name = if (buildTag.isBlank()) base
+            else base.removeSuffix(".apk") + "-b" + buildTag + ".apk"
             val tmp = File(Installer.stagingDir(context), name)
             val result = runCatching {
                 Downloader.fetch(
@@ -401,7 +417,34 @@ fun App() {
                 return@launch
             }
             appStage = UpdateStage.Downloading(1f)
-            val path = Installer.publish(tmp, name)
+            // 下到的必须就是清单声明的那个包：镜像、固定名资产都可能还挂着上一版
+            val archive = runCatching {
+                context.packageManager.getPackageArchiveInfo(
+                    tmp.absolutePath,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0L),
+                )
+            }.getOrNull()
+            if (archive == null || archive.packageName != context.packageName ||
+                (info.versionCode > 0 && archive.longVersionCode != info.versionCode.toLong())
+            ) {
+                tmp.delete()
+                appStage = UpdateStage.Failed(
+                    t("下载到的包与清单不一致", "The downloaded build doesn't match the manifest"),
+                )
+                AppLog.i(
+                    "更新",
+                    "包校验不通过 pkg=${archive?.packageName} code=${archive?.longVersionCode} " +
+                        "期望 ${context.packageName}(${info.versionCode})",
+                )
+                toast(
+                    context,
+                    t("下载到的包与清单不一致 请重试", "The downloaded build doesn't match the manifest — try again"),
+                )
+                return@launch
+            }
+            // 上一版那份先删：公共目录里躺着两个包，用户很容易刷错
+            val oldPath = DownloadCache.appRecord(context)?.path
+            val path = Installer.publish(tmp, name, oldPath)
             if (path == null) {
                 appStage = UpdateStage.Failed(t("无法写入 /sdcard/Download", "Can't write to /sdcard/Download"))
                 toast(context, t("更新包存不进 /sdcard/Download", "Couldn't save the update to /sdcard/Download"))
@@ -434,10 +477,14 @@ fun App() {
             moduleStage = UpdateStage.Probing(0, 1)
             // 文件名直接用 GitHub 上的附件名（SystemUI_mount_1.6.0.zip）：
             // 下到公共目录后，用户在文件管理器里一眼认得出是哪个包、哪个版本。
-            // 主地址跟着清单来源走，失败才换另一个域名，清单里 moduleUrl 始终是 GitHub 那条
-            val name = info.moduleUrl.substringAfterLast('/').substringBefore('?')
+            // 主地址跟着清单来源走，失败才换另一个域名，清单里 moduleUrl 始终是 GitHub 那条。
+            // 内测资产名同样固定，带构建号避免同名旧包被当成新版刷进去
+            val base = info.moduleUrl.substringAfterLast('/').substringBefore('?')
                 .takeIf { it.endsWith(".zip", ignoreCase = true) }
                 ?: "SystemUI_mount_${Update.moduleLabel(info)}.zip"
+            val buildTag = info.buildId.trim()
+            val name = if (buildTag.isBlank()) base
+            else base.removeSuffix(".zip") + "-b" + buildTag + ".zip"
             val tmp = File(Installer.stagingDir(context), name)
             val result = runCatching {
                 Downloader.fetch(
@@ -465,13 +512,14 @@ fun App() {
                 return@launch
             }
             moduleStage = UpdateStage.Downloading(1f)
-            val path = Installer.publish(tmp, name) ?: tmp.absolutePath
+            val path = Installer.publish(tmp, name, DownloadCache.moduleRecord(context)?.path)
+                ?: tmp.absolutePath
             moduleStage = UpdateStage.Saved(path)
             // 登记这份包：启动时按 sha256 核对，下过没刷就不再提示更新
             DownloadCache.recordModule(context, info.moduleSha256, path, info.moduleVersionName)
             moduleReady = DownloadCache.Record(info.moduleSha256.trim(), path, info.moduleVersionName)
             AppLog.i("更新", "模块已保存到 ${java.io.File(path).name}")
-            openModuleZip(path)
+            openModuleZip(path, tmp)
         }
     }
 
@@ -1091,7 +1139,11 @@ fun App() {
                 onInstallApp = { downloadApp() },
                 onOpenInstaller = { path -> openInstaller(path) },
                 onDownloadModule = { downloadModule() },
-                onOpenModuleZip = { path -> openModuleZip(path) },
+                onOpenModuleZip = { path ->
+                    // 下载时留过一份私有副本的话，这里也能直接交给 KSU 安装
+                    val shared = java.io.File(context.filesDir, "share/${java.io.File(path).name}")
+                    openModuleZip(path, shared.takeIf { it.isFile })
+                },
                 onOpenThirdPartyLicenses = { push(Route.ThirdPartyLicenses) },
                 onOpenDonate = { push(Route.Donate) },
                 onBack = { backStack.removeLastOrNull() },
