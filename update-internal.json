@@ -1,14 +1,14 @@
 {
-  "versionCode": 39,
-  "versionName": "1.5.0-hotfix1-debug",
-  "buildTime": 1796424320117,
-  "buildId": "42",
+  "versionCode": 40,
+  "versionName": "1.5.1-debug",
+  "buildTime": 1796475534234,
+  "buildId": "43",
   "url": "https://github.com/XKspeed/HyperMount/releases/download/internal/HyperMount-internal.apk",
   "changelog": "新增强制重启系统界面\n新增MCP直接救砖\n新增模块包下载后选择打开方式\n新增保存为挂载模块\n新增导出无日志挂载模块\n新增每次重启记录崩溃日志\n新增引导页权限与基础设置\n新增组件手动回滚\n新增界面与组件快照\n新增开发者选项\n修复开始测试偶发启动失败\n修复日志输出偶发停住\n修复下载未安装后重复提示更新\n修复添加界面与测试包时读取失败\n更新检查在国内优先走 Gitee\n新增中文界面国内下载源\n优化更新包下载速度\n改进应用流水日志\n改进应用UI\n优化音量键校验\n崩溃后自动恢复组件\n组件页只接受组件安装包\n降低守护运行时的后台耗电\n统一更新包与发布资产命名\n移除语言设置与模块的联动\n移除无用图片资源",
   "moduleVersionCode": 18,
-  "moduleVersionName": "1.6.0-hotfix1-debug.40",
+  "moduleVersionName": "1.6.1-debug.43",
   "moduleUrl": "https://github.com/XKspeed/HyperMount/releases/download/internal/SystemUI_mount-internal.zip",
-  "moduleChangelog": "新增正式挂载模块重打包脚本\n新增每次重启记录崩溃日志\n锁定模块语言为安装时系统语言\n新增模块署名提示\n修复更新模块后导出脚本丢失\n修复音量键校验读不到按键\n修复升级后模块文案变成字段名\n统一日志抓取避免重复记录\n优化模块卡片时间格式\n减少常驻守护的资源占用\n自动判断实现方式并应用",
-  "sha256": "bd6290f165cd5996dc6e2faa4f9f7208b8905792a0c4610e40ce8583a91b5f29",
-  "moduleSha256": "7ecfc74b471a0e122e38eaa52efe0d12caebaef12dda7ea8050990339c99b2b1"
+  "moduleChangelog": "新增正式挂载模块重打包脚本\n新增每次重启记录崩溃日志\n锁定模块语言为安装时系统语言\n新增模块署名提示\n修复更新模块后导出脚本丢失\n修复音量键校验读不到按键\n修复升级后模块文案变成字段名\n优化模块安装包体积\n统一运行日志时间格式\n优化安装日志缩进\n统一日志抓取避免重复记录\n优化模块卡片时间格式\n减少常驻守护的资源占用\n自动判断实现方式并应用",
+  "sha256": "6ab4536a30aff16b1b79ac4e51ba035824a91684376bfd9f2eb5e98144639575",
+  "moduleSha256": "8056a07d7dffa9a2ad02d395a9c8568ac140cf717f0558c84a731b20c6a0930d"
 }

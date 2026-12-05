@@ -22,7 +22,7 @@ android {
         applicationId = "com.xkspeed.HyperMount"
         minSdk = 35
         targetSdk = 37
-        versionCode = 39
+        versionCode = 40
         versionName = "1.5.0-hotfix1"
 
         buildConfigField("String", "BUILD_ID", "\"$internalBuildId\"")
