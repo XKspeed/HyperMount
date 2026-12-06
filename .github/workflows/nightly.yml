@@ -1,11 +1,12 @@
 name: Nightly Build
 
-# 每夜版：给内测包加个自动挡，每天北京时间 23:45 检查一次，
-# 仓库里有「上次内测之后的新提交」才打一次内测包，没有就跳过（不打空包、不刷构建号）。
-# 打包本身完全复用 build-internal.yml 的 workflow_call 入口，
+# 每夜版：push 已经会自动打内测包，这里只是兜底 —— 每天北京时间 23:45 再查一次，
+# 万一某次推送没触发成（并发排队被顶掉、Actions 故障），还有「上次内测之后的新提交」就补一个。
+# 没有新提交就跳过（不打空包、不刷构建号）。
+# 打包本身完全复用 build-internal.yml 的 workflow_call 入口，打哪一侧也由它自己按改动判断，
 # 产物与手动内测一样进固定 tag `internal` 的 prerelease + update-internal.json，
 # App 内测通道照常收到，不需要新增渠道。
-# 手动打内测包仍走 build-internal.yml 的 workflow_dispatch，两边互不干扰。
+# 手动补打仍走 build-internal.yml 的 workflow_dispatch，三边互不干扰。
 
 on:
   schedule:
@@ -91,14 +92,13 @@ jobs:
           fi
 
   nightly:
-    name: 打内测包（App + 模块）
+    name: 打内测包（按改动自动判断）
     needs: check
     if: needs.check.outputs.should_build == 'true'
     # 复用现有内测工作流，两者产物完全一样；secrets 传下去给签名用。
+    # 打哪一侧不在这里指定：build-internal 的 detect 会按「上次内测之后的改动」自己判断。
     uses: ./.github/workflows/build-internal.yml
     with:
-      # 用户选的：每夜 App + 模块都打
-      target: '0'
       # 构建号沿用清单递增，避免与手动内测的序号交错回退
       build_id: ${{ needs.check.outputs.build_id }}
     secrets: inherit

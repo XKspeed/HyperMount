@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.StrictMode
-import androidx.core.content.FileProvider
 import com.xkspeed.HyperMount.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -35,23 +34,42 @@ object Installer {
      * chmod 644 是给没 root 的安装器留一条读的路。
      *
      * @param oldPath 上一次下载落的那份，搬到新文件后顺手删掉，免得用户手动选到旧包
+     * @param prune 同类旧包的 find -name 匹配式（如 `HyperMount*.apk`）：
+     *   只保留这次新下载的这份，内测与正式版的旧包一起清
      * @return 公共路径；失败返回 null
      */
-    suspend fun publish(src: File, name: String, oldPath: String? = null): String? =
+    suspend fun publish(
+        src: File,
+        name: String,
+        oldPath: String? = null,
+        prune: List<String> = emptyList(),
+    ): String? =
         withContext(Dispatchers.IO) {
             val dest = "$PUBLIC_DIR/$name"
-            // 旧那份先删：同名覆盖时安装器可能拿到旧 inode，装完还是上一版
-            val clean = if (!oldPath.isNullOrBlank() && oldPath != dest) {
-                "rm -f \"$oldPath\" 2>/dev/null; "
-            } else {
-                ""
-            }
-            val out = Root.exec(
-                clean + "mkdir -p \"$PUBLIC_DIR\" && rm -f \"$dest\" && " +
+            // 先落新包，成功后再清旧包：复制失败时旧包还在，不至于两头空
+            val copied = Root.exec(
+                "mkdir -p \"$PUBLIC_DIR\" && rm -f \"$dest\" && " +
                     "cp -f \"${src.absolutePath}\" \"$dest\" && chmod 644 \"$dest\" " +
                     "&& echo HYPERMOUNT_CP_OK",
             )
-            if (out.lineSequence().any { it.trim() == "HYPERMOUNT_CP_OK" }) dest else null
+            if (copied.lineSequence().none { it.trim() == "HYPERMOUNT_CP_OK" }) return@withContext null
+
+            val clean = buildString {
+                if (!oldPath.isNullOrBlank() && oldPath != dest) {
+                    append("rm -f \"$oldPath\" 2>/dev/null; ")
+                }
+                if (prune.isNotEmpty()) {
+                    append("find \"$PUBLIC_DIR\" -maxdepth 1 -type f \\( ")
+                    prune.forEachIndexed { i, pattern ->
+                        if (i > 0) append(" -o ")
+                        append("-name '").append(pattern.replace("'", "'\\''")).append("'")
+                    }
+                    append(" \\) ! -name '").append(name.replace("'", "'\\''"))
+                        .append("' -delete 2>/dev/null; ")
+                }
+            }
+            if (clean.isNotBlank()) Root.exec(clean)
+            dest
         }
 
     /**
@@ -126,20 +144,18 @@ object Installer {
     /**
      * 把模块 zip 直接交给 KSU 系管理器安装。
      *
-     * 包要放在 App 自己的目录里再用 FileProvider 共享：KSU 只认 content://，
-     * 而 /sdcard/Download 下那份 App 自己没权限读，给不出可用的 URI。
+     * 传的是 /sdcard/Download 里的真实路径（file://）：KSU 自己以 root 读文件，
+     * 不需要我们开 FileProvider。之前走 content:// 时 KSU 会弹
+     * 「no content provider」，改回告诉它文件路径即可。
      */
-    fun openKsuInstaller(context: Context, src: File): Boolean = runCatching {
+    fun openKsuInstaller(context: Context, path: String): Boolean = runCatching {
         val pkg = ksuManager(context) ?: return false
-        val dir = File(context.filesDir, "share").apply { mkdirs() }
-        val shared = File(dir, src.name)
-        // 卡片上再点「打开」时传进来的可能就是这份副本，别自己拷自己
-        if (shared.absolutePath != src.absolutePath) src.copyTo(shared, overwrite = true)
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shared)
+        // file:// 会触发 StrictMode 的 FileUriExposedException，安装器只认这个路径
+        disableFileUriCheck()
         context.startActivity(
             Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/zip")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                setDataAndType(Uri.fromFile(File(path)), "application/zip")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 setPackage(pkg)
             },
         )

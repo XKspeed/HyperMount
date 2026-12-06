@@ -77,9 +77,12 @@ object Snapshots {
     /** 快照本体落在 App 私有目录：外部清不到、不用存储权限，从根上解决"时不时就丢" */
     private fun dir(context: Context): File = File(context.filesDir, "snapshots").apply { mkdirs() }
 
-    /** 设为救砖的快照另存的加固副本目录：私有、稳定，删快照本体不会连救砖一起废掉 */
-    private fun rescueCopyDir(context: Context): File =
-        File(context.filesDir, "snapshots_rescue").apply { mkdirs() }
+    /** 组件救砖包目录：只放当前这一份，文件名沿用快照原名 */
+    private fun pluginRescueDir(context: Context): File =
+        File(context.filesDir, "rescue-plugin").apply { mkdirs() }
+
+    /** 旧版加固副本目录（界面、组件混放），升级后由 migrateLegacyRescue 收口 */
+    private const val LEGACY_RESCUE_DIR = "snapshots_rescue"
 
     private const val META = "snapshots.json"
 
@@ -140,9 +143,66 @@ object Snapshots {
         if (changed) f.writeText(arr.toString())
     }.getOrNull()
 
+    /**
+     * 旧版界面 / 组件共用 snapshots_rescue/。升级后把配置里那份组件救砖包搬进
+     * rescue-plugin/，再删旧目录。
+     *
+     * 直接读 SharedPreferences 而不是 LogConfig：load 的调用时机不保证 LogConfig 已初始化。
+     * 搬不成功（文件读不了）就先把旧目录留着，下次启动再试，不弄丢唯一一份救砖包。
+     */
+    private fun migrateLegacyRescue(context: Context) {
+        val old = File(context.filesDir, LEGACY_RESCUE_DIR)
+        if (!old.isDirectory) return
+        val prefs = context.getSharedPreferences("log_config", Context.MODE_PRIVATE)
+        val cfg = prefs.getString("component_rescue", "").orEmpty()
+        val dir = pluginRescueDir(context)
+
+        var keepOld = false
+        if (cfg.isNotBlank()) {
+            val src = File(cfg)
+            if (src.isFile && src.length() > 0L) {
+                val target = File(dir, src.name)
+                val tmp = File(dir, "${src.name}.part")
+                tmp.delete()
+
+                fun tryCopy(): Boolean = runCatching {
+                    src.inputStream().use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+                    tmp.isFile && tmp.length() > 0L
+                }.getOrDefault(false)
+
+                var ok = tryCopy()
+                if (!ok) {
+                    Root.exec("chmod 644 ${Root.q(src.absolutePath)} 2>/dev/null")
+                    ok = tryCopy()
+                }
+                if (ok) {
+                    // 只留当前这一份；tmp 不能一起删掉
+                    dir.listFiles()?.forEach { if (it.isFile && it != tmp && it != target) it.delete() }
+                    if (target.exists()) target.delete()
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                    prefs.edit().putString("component_rescue", target.absolutePath).apply()
+                    LogConfig.componentRescue = target.absolutePath
+                } else {
+                    tmp.delete()
+                    keepOld = true
+                }
+            } else {
+                // 配置指向的文件已经没了，顺手清掉，别让主页显示一个空名字
+                prefs.edit().remove("component_rescue").apply()
+                LogConfig.componentRescue = ""
+            }
+        }
+        if (!keepOld) old.deleteRecursively()
+    }
+
     suspend fun load(context: Context) = withContext(Dispatchers.IO) {
         // 老快照先搬进私有目录（含元数据 path 重写）
         migrateLegacy(context)
+        // 旧版的 snapshots_rescue 收口到 rescue-plugin
+        migrateLegacyRescue(context)
         // 私有目录 App 自己就能读，不再绕存储权限 / root
         // 目录都读不出来（null）才当作「状态未知」；空目录说明文件确实被清了
         val present = dir(context).listFiles()
@@ -289,92 +349,98 @@ object Snapshots {
     }
 
     /**
-     * 把快照另存一份到私有加固目录，返回副本路径。
-     *
-     * 界面 / 组件各留一份（文件名带 kind 前缀），同种只保留最新的一份，不累积。
-     * 救砖只认这份副本：先把 tmp 写满再替换，中途失败不弄没上一份好副本。
-     */
-    /**
-     * 公开入口：主页「救砖组件」选择器也走同一套加固副本，
+     * 公开入口：主页「救砖组件」选择器用，把选中的组件快照落到组件救砖目录。
      * 避免它直接把 componentRescue 指向可能被删的快照本体。
      */
     suspend fun rescueCopyPath(context: Context, snap: Snapshot): String? = pinCopy(context, snap)
 
+    /** 清掉组件救砖副本：用户改回「回滚系统预装版」时，没必要再留一份上百兆的包 */
+    suspend fun clearRescueCopy(context: Context) = withContext(Dispatchers.IO) {
+        pluginRescueDir(context).listFiles()?.forEach { if (it.isFile) it.delete() }
+    }
+
     /**
-     * 加固副本：root 复制为主，App 自己读兜底。
+     * 组件救砖副本：落到 rescue-plugin/，只保留当前这一份。
      *
-     * 快照是从模块挂载点或 /data 更新层抓下来的，可能是 root:root 600：
-     * root 探得到、App 自己打不开，纯 Java 复制会直接失败。
+     * 之前反过来（root cp 进 App 私有目录），magisk 域写 app data 常被 SELinux 拒，
+     * 失败后回退的 Java 复制又读不了 root:root 600 的源，最后只能报「加固副本失败」。
+     * 现在先按 App 自己的权限读写；源文件确实读不了才放开权限 / 借 root。
      */
     private suspend fun pinCopy(context: Context, snap: Snapshot): String? =
         withContext(Dispatchers.IO) {
             runCatching {
-                val dir = rescueCopyDir(context)
-                val prefix = if (snap.kind == KIND_PLUGIN) "plugin-" else "systemui-"
-                val name = prefix + File(snap.path).name
+                val dir = pluginRescueDir(context)
+                if (!dir.isDirectory && !dir.mkdirs()) {
+                    AppLog.w("快照", "组件救砖目录创建失败 ${dir.absolutePath}")
+                    return@runCatching null
+                }
+                val name = File(snap.path).name.ifBlank { "component.apk" }
                 val dst = File(dir, name)
                 val tmp = File(dir, "$name.part")
                 tmp.delete()
 
-                // 复制顺带把属主改回 App：之后清理、改名都不用再借 root
-                val uid = android.os.Process.myUid()
-                val out = Root.exec(
-                    "cp -f ${Root.q(snap.path)} ${Root.q(tmp.absolutePath)} 2>&1 && " +
-                        "chown $uid:$uid ${Root.q(tmp.absolutePath)} && " +
-                        "chmod 600 ${Root.q(tmp.absolutePath)} && " +
-                        "stat -c%s ${Root.q(tmp.absolutePath)} 2>/dev/null",
-                )
-                val copied = out.lineSequence()
-                    .map { it.trim() }
-                    .lastOrNull { it.toLongOrNull() != null }
-                    ?.toLongOrNull() ?: 0L
-                if (copied <= 0L) {
-                    // root 这条路不通，按 App 自己的权限再试一次
-                    tmp.delete()
+                fun appCopy(): Boolean = runCatching {
                     File(snap.path).inputStream().use { input ->
                         tmp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    tmp.isFile && tmp.length() > 0L
+                }.getOrDefault(false)
+
+                if (!appCopy()) {
+                    // 源文件可能是 root:root 600：放开读权限再让 App 读一次
+                    tmp.delete()
+                    Root.exec("chmod 644 ${Root.q(snap.path)} 2>/dev/null")
+                    if (!appCopy()) {
+                        // 最后才借 root 写：部分设备这个方向会被 SELinux 拦
+                        tmp.delete()
+                        val uid = android.os.Process.myUid()
+                        Root.exec(
+                            "cp -f ${Root.q(snap.path)} ${Root.q(tmp.absolutePath)} 2>&1; " +
+                                "chown $uid:$uid ${Root.q(tmp.absolutePath)} && " +
+                                "chmod 600 ${Root.q(tmp.absolutePath)} 2>/dev/null",
+                        )
                     }
                 }
                 if (!tmp.isFile || tmp.length() <= 0L) {
                     tmp.delete()
                     return@runCatching null
                 }
-                // 清掉同种旧副本（含可能残留的 .part），再让新副本就位
+                // 只留当前这一份。注意跳过 tmp：上一版就是在这里把刚写好的临时文件删了，
+                // 后面 rename 失败再读 tmp，才报 FileNotFoundException ...apk.part ENOENT
                 dir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.name.startsWith(prefix) && f.absolutePath != dst.absolutePath) f.delete()
+                    if (f.isFile && f != tmp && f.absolutePath != dst.absolutePath) f.delete()
                 }
                 if (dst.exists()) dst.delete()
                 if (!tmp.renameTo(dst)) {
-                    tmp.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+                    tmp.copyTo(dst, overwrite = true)
                     tmp.delete()
                 }
                 if (dst.isFile && dst.length() > 0L) dst.absolutePath else null
             }.onFailure {
-                AppLog.w("快照", "加固副本失败 ${snap.name}: ${it.javaClass.simpleName} ${it.message}")
+                AppLog.w("快照", "组件救砖副本失败 ${snap.name}: ${it.javaClass.simpleName} ${it.message}")
             }.getOrNull()
         }
 
     /**
      * 设为救砖包
      *
-     * 先把快照在私有目录留一份加固副本，界面 / 组件都从副本走：
-     * 快照本体被删、被清、被改名都不影响救砖。
-     * 界面：副本复制到模块根 MiuiSystemUI.apk（模块守护和 action.sh 只认这个名字）
-     * 组件：只记副本路径，崩溃时脚本优先装它；同时把自动恢复打开
+     * 界面：直接复制到模块根 MiuiSystemUI.apk（守护和 action.sh 只认这个名字），
+     *       模块根本身就是稳定位置，不再另留加固副本。
+     * 组件：落到 rescue-plugin/，只留当前一份；崩溃时脚本优先装它，
+     *       同时把自动恢复打开。
      */
     suspend fun setAsRescue(context: Context, snap: Snapshot): String? = withContext(Dispatchers.IO) {
         if (!exists(snap.path)) return@withContext t("文件已不在原位置", "The file is no longer there")
-        val pin = pinCopy(context, snap)
-            ?: return@withContext t("加固副本失败", "Failed to save the rescue copy")
         if (snap.kind == KIND_PLUGIN) {
+            val pin = pinCopy(context, snap)
+                ?: return@withContext t("组件救砖包保存失败", "Failed to save the rescue package")
             LogConfig.componentRescue = pin
-            LogConfig.autoReplace = true
             LogConfig.save(context)
             null
         } else {
-            val out = Module.prepare(pin)
+            val out = Module.prepare(snap.path)
             if (out.lineSequence().any { it.trim() == "OK" }) {
-                AppLog.i("快照", "已设为界面救砖 ${java.io.File(pin).name}")
+                AppLog.i("快照", "已设为界面救砖 ${File(snap.path).name}")
                 // 界面页要重新读一次模块根的救援文件大小
                 ConfigBus.bump()
                 null

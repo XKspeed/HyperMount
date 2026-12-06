@@ -84,20 +84,14 @@ object Update {
     /** 竞速胜出的源记多久：镜像不会半小时内整体复活 这期间不再重复探测 */
     private const val SESSION_MS = 30 * 60 * 1000L
 
-    // ---------------- 清单缓存 ----------------
-    // 查到更新之后网络就断了 / 用户重启了应用：之前查到的结果不能凭空消失
-    // 所以每次拉到清单都落一份本地副本 启动时先拿它垫上 再后台去查
+    // ---------------- 网络偏好 ----------------
+    // 清单本身不落盘：启动时一律等这次真实请求的结果。
+    // 以前存一份旧清单先垫着，镜像没刷新时会拿上一次的结果弹出「只报一端」的提示；
+    // 宁可首屏空一会儿，也不显示一份过期的更新状态。
     private const val PREFS = "update_cache"
-    // 两个来源各存各的：切来切去时不至于把另一条的缓存覆盖掉
-    private const val KEY_MANIFEST = "manifest" // 老版本只存过正式版 读到了就当成正式版的
-    private const val KEY_MANIFEST_RELEASE = "manifest_release"
-    private const val KEY_MANIFEST_INTERNAL = "manifest_internal"
     private const val KEY_PROXY = "proxy"
     // 清单来源（GITHUB / GITEE）：下载优先走同一个域名，重启后也要记得
     private const val KEY_SOURCE = "manifest_source"
-
-    private fun manifestKey(channel: UpdateChannel) =
-        if (channel == UpdateChannel.INTERNAL) KEY_MANIFEST_INTERNAL else KEY_MANIFEST_RELEASE
 
     /** 清单文件名：正式版 update.json 内测版 update-internal.json */
     private fun manifestFile(channel: UpdateChannel) =
@@ -176,6 +170,7 @@ object Update {
     fun install(context: Context) {
         appContext = context.applicationContext
         liveProxy = prefs()?.getString(KEY_PROXY, null)
+        dropLegacyCache()
         source = runCatching {
             Source.valueOf(prefs()?.getString(KEY_SOURCE, null) ?: Source.GITHUB.name)
         }.getOrDefault(Source.GITHUB)
@@ -188,50 +183,20 @@ object Update {
         prefs()?.edit()?.putString(KEY_SOURCE, s.name)?.apply()
     }
 
-    /**
-     * 上次成功拉到的清单（没有就返回 null）。
-     *
-     * 这里只负责把缓存原样给出来 判不判定有更新交给调用方拿当前版本比：
-     * 用户装上更新后 旧缓存里的版本号自然不再高于本地 提示会自己消失。
-     *
-     * 正式版还认一下老键 `manifest`：上一版只存过这一份 别让老用户升级上来时白丢缓存。
-     */
-    fun cached(channel: UpdateChannel = UpdateChannel.RELEASE): UpdateInfo? {
-        val p = prefs() ?: return null
-        val raw = p.getString(manifestKey(channel), null)
-            ?: (if (channel == UpdateChannel.RELEASE) p.getString(KEY_MANIFEST, null) else null)
-            ?: return null
-        return runCatching { json.decodeFromString<UpdateInfo>(raw) }
-            .getOrNull()
-            ?.takeIf { it.versionCode > 0 || it.versionName.isNotBlank() }
+    /** 记下本次扫通的代理：下载链接重启后还要套同一个前缀 */
+    private fun rememberProxy(value: String) {
+        if (liveProxy == value) return
+        liveProxy = value
+        prefs()?.edit()?.putString(KEY_PROXY, value)?.apply()
     }
 
-    /**
-     * 拉到清单就立刻落盘 失败也不影响本次结果。
-     *
-     * 缓存里那份比这次拉到的还新（镜像没刷新）时不动缓存 返回 false 由调用方决定用哪份。
-     */
-    private fun save(info: UpdateInfo, channel: UpdateChannel): Boolean {
-        val p = prefs() ?: return false
-        // 不同镜像的新鲜度不一样 偶尔会拿到比本地缓存还旧的副本（CDN 没刷新）
-        // 这种不覆盖：否则刚查到的更新会被一份旧清单抹掉
-        // 有构建时间就只比时间：versionCode 不可靠（清单的代号曾经从 15 回退到 11，
-        // 老规则会把之后所有新清单都挡在门外 缓存永远停在旧的一份）
-        val old = cached(channel)
-        if (old != null) {
-            if (info.buildTime > 0) {
-                // 旧缓存没有时间戳（时间戳机制之前存的）→ 新的这份更晚 直接接受
-                if (old.buildTime > 0 && info.buildTime < old.buildTime) return false
-            } else if (old.versionCode > info.versionCode) {
-                return false
-            }
-        }
-        return runCatching {
-            p.edit()
-                .putString(manifestKey(channel), json.encodeToString(UpdateInfo.serializer(), info))
-                .putString(KEY_PROXY, liveProxy.orEmpty())
-                .apply()
-        }.isSuccess
+    /** 清掉历史版本留下的清单缓存：新版不再读，留着只是占空间 */
+    fun dropLegacyCache() {
+        prefs()?.edit()
+            ?.remove("manifest")
+            ?.remove("manifest_release")
+            ?.remove("manifest_internal")
+            ?.apply()
     }
 
     private fun prefs() = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -427,18 +392,14 @@ object Update {
         }
         val (info, from) = hit
         // 内测清单自己带模块（build-internal 会打一份 -debug 包） 直接用它；
-        // 老内测清单没有模块那几项 才补一次正式清单 免得装上内测包的人收不到模块更新
-        // 拉不到（断网）就用上次缓存的那份 至少别把已经提示过的模块更新弄丢
+        // 老内测清单没有模块那几项 才补一次正式清单 拉不到就不带模块信息
         val merged = if (channel == UpdateChannel.INTERNAL && !hasModule(info)) {
-            val release = pull(UpdateChannel.RELEASE, MODULE_BUDGET_MS, preferApi)?.first
-                ?: cached(UpdateChannel.RELEASE)
-            info.withModule(release)
+            info.withModule(pull(UpdateChannel.RELEASE, MODULE_BUDGET_MS, preferApi)?.first)
         } else {
             info
         }
-        // 拿到就落盘：之后断网 / 重启 这次的结果都还在
-        // 写入被拒说明缓存里那份更新（镜像没刷新）那就用它 不让更新提示倒退
-        val result = if (save(merged, channel)) merged else cached(channel) ?: merged
+        // 只认这一次真实拉到的清单：不再落盘、也不拿旧缓存垫
+        val result = merged
         AppLog.d(
             "更新",
             "${channel.label} 来源 ${from} 远端 ${result.versionName}(${result.versionCode}) " +
@@ -510,7 +471,7 @@ object Update {
             Mirrors.giteeMirror(rawManifest(channel))?.let { url ->
                 val info = fetchOne(url, "application/json")
                 if (info != null) {
-                    liveProxy = ""
+                    rememberProxy("")
                     rememberSource(Source.GITEE)
                     sessions[channel] = SessionPick("Gitee", url, "", Source.GITEE) to
                         (System.currentTimeMillis() + SESSION_MS)
@@ -528,7 +489,7 @@ object Update {
             val label = mirror?.label ?: "直连"
             // 域名替换型的镜像只能读文件 转不了 release 资产 下载仍走直连/前缀站
             val proxy = if (mirror != null && mirror.kind == MirrorKind.PREFIX) mirror.base else ""
-            liveProxy = proxy
+            rememberProxy(proxy)
             val src = if (url.startsWith(Mirrors.GITEE_BASE)) Source.GITEE else Source.GITHUB
             rememberSource(src)
             sessions[channel] = SessionPick(label, url, proxy, src) to (System.currentTimeMillis() + SESSION_MS)
@@ -538,7 +499,7 @@ object Update {
         // 5. fail-open：探测全挂了也再试一次官方直连
         fetchOne(rawManifest(channel), "application/json")?.let {
             rememberSource(Source.GITHUB)
-            liveProxy = ""
+            rememberProxy("")
             return@withContext it to "直连"
         }
         null

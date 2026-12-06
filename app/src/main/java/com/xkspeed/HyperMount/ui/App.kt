@@ -278,20 +278,14 @@ fun App() {
     // 让底栏跳到指定页（-1 表示无）
     var jumpTab by remember { mutableIntStateOf(-1) }
 
-    // 更新：先垫上次查到的结果 再后台查一次
-    // 缓存这一步很关键：查到更新后断网、或者用户重启了应用，提示不能凭空消失
+    // 更新：只认本次真实查到的清单，不再拿上次的结果先垫
     // 本地已下好的包（sha256 核对通过）：参与更新判定，下过没装就不再提示
     var appReady by remember { mutableStateOf<DownloadCache.Record?>(null) }
     var moduleReady by remember { mutableStateOf<DownloadCache.Record?>(null) }
 
-    // 两个来源各有一份缓存 进页面时先按当前来源垫上 切来源时再换
-    val cachedInfo = remember { Update.cached(UiConfigState.updateChannel) }
-    var latest by remember(cachedInfo, appReady) {
-        mutableStateOf(cachedInfo?.takeIf { Update.isNewer(it, UiConfigState.updateChannel) && appReady == null })
-    }
+    var latest by remember { mutableStateOf<UpdateInfo?>(null) }
     // 清单原样留着：模块版本要等 state 读回来才比得了 判定放在渲染时做
-    // （检查更新可能比首屏状态先回来 那时 state 还是空的）
-    var manifest by remember { mutableStateOf(cachedInfo) }
+    var manifest by remember { mutableStateOf<UpdateInfo?>(null) }
     // 本地模块版本：state 还没拉回来时先用 module.prop 顶上
     var moduleVer by remember { mutableStateOf("" to 0) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -320,13 +314,13 @@ fun App() {
     /**
      * 打开下好的模块包。
      *
-     * 装了 KSU 系管理器就直接把 zip 交给它进安装确认；Magisk 没有 zip 的 VIEW
+     * 装了 KSU 系管理器就直接把 zip 的公共路径交给它进安装确认；Magisk 没有 zip 的 VIEW
      * 入口（拉起来只到首页），仍走「选择打开方式」让用户自己在管理器里选。
-     *
-     * [src] 是 App 私有目录里那份原件：KSU 只认 content://，公共目录那份 App 读不到。
      */
-    fun openModuleZip(path: String, src: File? = null) {
-        val reached = src != null && Installer.openKsuInstaller(context, src)
+    fun openModuleZip(path: String) {
+        // 只有公共目录里那份 KSU 才读得到；落到私有目录说明复制失败，改走打开方式
+        val reached = path.startsWith(Installer.PUBLIC_DIR) &&
+            Installer.openKsuInstaller(context, path)
         moduleStage = UpdateStage.Saved(path)
         if (!reached) {
             val ok = Installer.openWith(context, path)
@@ -341,8 +335,20 @@ fun App() {
      */
     fun refreshDownloaded(info: UpdateInfo?) {
         scope.launch {
-            appReady = DownloadCache.verified(context, DownloadCache.appRecord(context), info?.sha256.orEmpty())
-            moduleReady = DownloadCache.verified(context, DownloadCache.moduleRecord(context), info?.moduleSha256.orEmpty())
+            val appRec = DownloadCache.appRecord(context)
+            val modRec = DownloadCache.moduleRecord(context)
+            // 清单还没回来（info == null）时先只核对本地文件本身，
+            // 保证离线也能看到「已下载」卡片；清单到了再按 sha256 对一遍
+            appReady = if (info != null) {
+                DownloadCache.verified(context, appRec, info.sha256)
+            } else {
+                DownloadCache.verifiedLocal(context, appRec)
+            }
+            moduleReady = if (info != null) {
+                DownloadCache.verified(context, modRec, info.moduleSha256)
+            } else {
+                DownloadCache.verifiedLocal(context, modRec)
+            }
             appReady?.let { appStage = UpdateStage.ReadyToInstall(it.path) }
             moduleReady?.let { moduleStage = UpdateStage.Saved(it.path) }
         }
@@ -441,7 +447,8 @@ fun App() {
             }
             // 上一版那份先删：公共目录里躺着两个包，用户很容易刷错
             val oldPath = DownloadCache.appRecord(context)?.path
-            val path = Installer.publish(tmp, name, oldPath)
+            // 同类包里只留这一份：内测与正式版的旧 apk 一起清
+            val path = Installer.publish(tmp, name, oldPath, listOf("HyperMount*.apk"))
             if (path == null) {
                 appStage = UpdateStage.Failed(t("无法写入 /sdcard/Download", "Can't write to /sdcard/Download"))
                 toast(context, t("更新包存不进 /sdcard/Download", "Couldn't save the update to /sdcard/Download"))
@@ -509,14 +516,17 @@ fun App() {
                 return@launch
             }
             moduleStage = UpdateStage.Downloading(1f)
-            val path = Installer.publish(tmp, name, DownloadCache.moduleRecord(context)?.path)
-                ?: tmp.absolutePath
+            // 同类包里只留这一份：内测与正式版的旧 zip 一起清
+            val path = Installer.publish(
+                tmp, name, DownloadCache.moduleRecord(context)?.path,
+                listOf("SystemUI_mount*.zip", "systemui_mount*.zip"),
+            ) ?: tmp.absolutePath
             moduleStage = UpdateStage.Saved(path)
             // 登记这份包：启动时按 sha256 核对，下过没刷就不再提示更新
             DownloadCache.recordModule(context, info.moduleSha256, path, info.moduleVersionName)
             moduleReady = DownloadCache.Record(info.moduleSha256.trim(), path, info.moduleVersionName)
             AppLog.i("更新", "模块已保存到 ${java.io.File(path).name}")
-            openModuleZip(path, tmp)
+            openModuleZip(path)
         }
     }
 
@@ -547,7 +557,7 @@ fun App() {
             }
             manifest = info
             // 状态还没读回来时自己读一眼 module.prop 否则模块判定会漏
-            if (rootOk == true && state.version.isBlank() && moduleVer.first.isBlank()) {
+            if (state.version.isBlank() && moduleVer.first.isBlank()) {
                 moduleVer = runCatching { Module.propVersion() }.getOrElse { "" to 0 }
             }
             val name = state.version.ifBlank { moduleVer.first }
@@ -606,12 +616,13 @@ fun App() {
     LaunchedEffect(UiConfigState.updateChannel) {
         val manual = !firstCheck
         firstCheck = false
-        // 换来源先把另一份缓存垫上 免得切过去还挂着上一个来源的提示
-        val cachedOfChannel = Update.cached(UiConfigState.updateChannel)
-        manifest = cachedOfChannel
-        latest = cachedOfChannel?.takeIf { Update.isNewer(it, UiConfigState.updateChannel) }
+        // 不再垫上一次的清单：换来源直接把旧结果清掉，等这次请求回来
+        manifest = null
+        latest = null
+        // 已经真的更新过的那一端：删掉下载目录里的旧包并清掉待安装标记
+        DownloadCache.sweepInstalled(context)
         // 不管自动检查开不开，都先核对本地下好没装的包：去重 + 恢复卡片可打开态
-        refreshDownloaded(cachedOfChannel)
+        refreshDownloaded(null)
         if (manual || UiConfigState.autoCheckUpdate) checkUpdate(manual = manual)
     }
 
@@ -1137,11 +1148,7 @@ fun App() {
                 onInstallApp = { downloadApp() },
                 onOpenInstaller = { path -> openInstaller(path) },
                 onDownloadModule = { downloadModule() },
-                onOpenModuleZip = { path ->
-                    // 下载时留过一份私有副本的话，这里也能直接交给 KSU 安装
-                    val shared = java.io.File(context.filesDir, "share/${java.io.File(path).name}")
-                    openModuleZip(path, shared.takeIf { it.isFile })
-                },
+                onOpenModuleZip = { path -> openModuleZip(path) },
                 onOpenThirdPartyLicenses = { push(Route.ThirdPartyLicenses) },
                 onOpenDonate = { push(Route.Donate) },
                 onBack = { backStack.removeLastOrNull() },

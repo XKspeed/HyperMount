@@ -7,12 +7,28 @@ name: Build Internal
 # 产物同时放两处：运行页底部的 Artifacts（手动下载）与固定 tag `internal` 的 prerelease（App 内测通道直接拉）
 # 与 Release 工作流同一套签名 装过正式版的机器可以直接覆盖安装
 #
-# 两个入口共用下面同一套打包逻辑：
-#   workflow_dispatch —— 手动打内测包（人随时可打，不受每夜版的提交检查约束）
-#   workflow_call    —— 每夜版 nightly.yml 调用，加个自动挡
-# 两者产出的包完全一样（同一 tag internal、同一固定下载名），App 内测通道不区分来源。
+# 三个入口共用下面同一套打包逻辑：
+#   push             —— 每次推到 main 自动打（只改网站 / 文档的推送由 paths-ignore 挡掉）
+#   workflow_dispatch —— 手动补打一次，范围同样按改动自动判断
+#   workflow_call    —— 每夜版 nightly.yml 调用，兜住 push 漏掉的提交
+# 三者产出的包完全一样（同一 tag internal、同一固定下载名），App 内测通道不区分来源。
+#
+# 打哪一侧不再让人选：detect job 按这次的改动路径判断
+#   只改 module/**               → 只打模块
+#   只改应用侧                   → 只打 App
+#   两边都改                     → 两端都打
+#   只改 docs / dev-docs / README → 整个构建跳过（不刷构建号、不动 internal）
 
 on:
+  push:
+    branches: [main]
+    # 只改这些路径时连 run 都不产生；detect 里还有一层同样的判断兜底
+    paths-ignore:
+      - 'docs/**'
+      - 'dev-docs/**'
+      - 'README*'
+      - 'LICENSE*'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
     inputs:
       version:
@@ -21,10 +37,6 @@ on:
         default: ''
       module_version:
         description: '模块版本号（留空沿用仓库当前版本）'
-        required: false
-        default: ''
-      target:
-        description: '打包内容（留空或 1=只打App 2=只打模块 0=App+模块）'
         required: false
         default: ''
       build_id:
@@ -44,11 +56,6 @@ on:
         required: false
         type: string
         default: ''
-      target:
-        description: '打包内容（留空或 1=只打App 2=只打模块 0=App+模块）'
-        required: false
-        type: string
-        default: ''
       # 构建号由调用方（每夜版）从清单算好传进来，与手动内测共用一条单调序列。
       # 不传时本工作流自己读清单 buildId +1（手动入口走这条）。
       build_id:
@@ -61,10 +68,137 @@ permissions:
   # 要往固定 tag `internal` 发 prerelease、还要把清单提交回 main
   contents: write
 
+# 同一时间只允许一个内测构建跑：internal 这个 release 是「先删再重建」，
+# 两个 run 撞一起会出现一边删、另一边传，最后资产对不上。
+# 排队而不是取消正在跑的那个 —— 构建跑到一半被掐会留下只有一半资产的 release。
+concurrency:
+  group: internal-build
+  cancel-in-progress: false
+
 jobs:
+  # 先判断要不要打、打哪一侧。三个入口统一看「上次内测提交之后的 diff」，
+  # 也就是这一批还没打过包的改动 —— 不按单次 push 对比，连续快推被排队顶掉也不会漏。
+  detect:
+    name: 判断改动范围
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.t.outputs.should_build }}
+      target: ${{ steps.t.outputs.target }}
+      scope: ${{ steps.t.outputs.scope }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          # 要往上翻找上次内测那条提交，浅克隆翻不到
+          fetch-depth: 0
+
+      - name: 判断打哪一侧
+        id: t
+        env:
+          EVENT: ${{ github.event_name }}
+          SUBJECT: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+
+          finish() {
+            # $1=should_build $2=target $3=说明
+            {
+              echo "should_build=$1"
+              echo "target=$2"
+              echo "scope=$3"
+            } >> "$GITHUB_OUTPUT"
+            # 跳过时 build job 不会跑、也就没有运行总结，原因写在这里，
+            # 否则 Actions 页只剩一个灰掉的 job，看不出为什么没打
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "## 内测构建判断"
+                echo ""
+                if [ "$1" = "true" ]; then
+                  echo "**打**：$3"
+                else
+                  echo "**跳过**：$3"
+                fi
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "判断结果：$1 / target=$2 / $3"
+            exit 0
+          }
+
+          # 内测和正式版自己提交的清单指向：不能再拿来打一次包。
+          # 这些提交会改 update-internal.json 与 app/build.gradle.kts，
+          # 不拦的话 push 触发会自己咬自己，一直出包停不下来。
+          SUBJ=$(printf '%s\n' "${SUBJECT:-}" | head -1)
+          case "$SUBJ" in
+            chore\(internal\):*|chore\(release\):*)
+              finish false 1 "自动提交（${SUBJ}），跳过" ;;
+          esac
+
+          # 统一按「上次内测提交 → HEAD」算，不按「上一次推送 → 这一次推送」：
+          # 连续快推时 concurrency 会顶掉排队中的 run，逐次对比会漏掉中间那几次的改动；
+          # 按内测分界算，最后一次构建自然把这一批还没打过包的改动全包含进来。
+          LAST=$(git log -1 --format='%H' --grep='^chore(internal):' || true)
+          if [ -n "${LAST}" ] && git merge-base --is-ancestor "${LAST}" HEAD 2>/dev/null; then
+            echo "分界点（上次内测）：${LAST}"
+            CHANGED=$(git diff --name-only "${LAST}..HEAD")
+          else
+            # 没有内测历史，或者强推后分界点找不到了：只看最近一次提交
+            echo "没有可用的内测分界点，按最近一次提交算"
+            CHANGED=$(git diff --name-only "HEAD~1..HEAD" 2>/dev/null || git ls-files)
+          fi
+
+          printf '%s\n' "${CHANGED}" | sed '/^$/d'
+
+          if [ -z "${CHANGED}" ]; then
+            if [ "$EVENT" = "push" ]; then
+              finish false 1 "上次内测之后没有新改动，跳过"
+            fi
+            # 手动点的意义就是「现在给我打一个」：没有可对比的改动就两端都打
+            finish true 0 "没有可对比的改动，两端都打"
+          fi
+
+          # 网站 / 纯文档：打了也没人用，直接跳过整个构建
+          SITE_ONLY=1
+          while IFS= read -r f; do
+            case "$f" in
+              docs/*|dev-docs/*|README*|LICENSE*|.github/workflows/pages.yml|.github/ISSUE_TEMPLATE/*|.github/FUNDING.yml)
+                ;;
+              *) SITE_ONLY=0 ;;
+            esac
+          done <<EOF
+          ${CHANGED}
+          EOF
+          if [ "$SITE_ONLY" = "1" ]; then
+            finish false 1 "只改了网站 / 文档，跳过"
+          fi
+
+          # module/ 归模块，其它（app、gradle、根 update.md、CI 配置）都归 App
+          HAS_MODULE=0
+          HAS_APP=0
+          while IFS= read -r f; do
+            case "$f" in
+              module/*) HAS_MODULE=1 ;;
+              docs/*|dev-docs/*|README*|LICENSE*|.github/workflows/pages.yml|.github/ISSUE_TEMPLATE/*|.github/FUNDING.yml)
+                ;;
+              *) HAS_APP=1 ;;
+            esac
+          done <<EOF
+          ${CHANGED}
+          EOF
+
+          if [ "$HAS_APP" = "1" ] && [ "$HAS_MODULE" = "1" ]; then
+            finish true 0 "应用与模块都有改动，两端都打"
+          elif [ "$HAS_MODULE" = "1" ]; then
+            finish true 2 "改动只在模块，只打模块"
+          elif [ "$HAS_APP" = "1" ]; then
+            finish true 1 "改动在应用侧，只打 App"
+          fi
+          finish false 1 "没有需要打包的改动，跳过"
+
   build:
     name: 打内测包（arm64）
     runs-on: ubuntu-24.04
+    needs: detect
+    if: needs.detect.outputs.should_build == 'true'
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -139,7 +273,7 @@ jobs:
         env:
           IN_NAME: ${{ inputs.version }}
           IN_MODULE: ${{ inputs.module_version }}
-          IN_TARGET: ${{ inputs.target }}
+          IN_TARGET: ${{ needs.detect.outputs.target }}
           IN_BUILD: ${{ inputs.build_id }}
         run: |
           set -euo pipefail
@@ -177,8 +311,8 @@ jobs:
           MK_CODE=$(grep '^versionCode=' module/main/module.prop | head -1 | cut -d= -f2 | tr -d ' \r')
 
           # ---- 打包内容 ----
-          # 留空 = 只打 App（日常内测就是发 App，模块不动）
-          # 0 全打 / 1 只打 App / 2 只打模块；没打的那一侧版本不动
+          # 由 detect 按改动路径算好：0 两端 / 1 只 App / 2 只模块
+          # 没打的那一侧版本与清单字段都保持原样
           TARGET="${IN_TARGET:-1}"
           case "$TARGET" in
             0|1|2) ;;
@@ -665,8 +799,11 @@ jobs:
           TARGET: ${{ steps.v.outputs.target }}
           MODULE_NAME: ${{ steps.module.outputs.module_version }}
           MODULE_CHANGED: ${{ steps.cmp.outputs.module_changed }}
+          SCOPE: ${{ needs.detect.outputs.scope }}
         run: |
           {
+            echo "本次改动：${SCOPE}"
+            echo ""
             if [ "$TARGET" != "1" ] && [ "$MODULE_CHANGED" = "0" ]; then
               echo "模块内容与上一版一致：本次不传新模块包，沿用已发布的那份。"
               echo ""

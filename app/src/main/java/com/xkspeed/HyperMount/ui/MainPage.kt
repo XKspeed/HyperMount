@@ -76,7 +76,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.window.WindowDialog
@@ -95,10 +94,10 @@ private val UpdateGreen = Color(0xFF2E7D32)
  *
  * 逻辑照搬「双兼容版 logcat.sh」：
  * 后台 pm install 待测 apk → 等 2 秒 → 只抓 crash 缓冲区
- * 自动回滚打开时再盯日志大小 超阈值就回滚到系统预装组件
+ * 始终开启自动恢复：崩溃或日志超阈值就回滚到救砖组件
  *
  * 和「界面」页完全独立：两份 apk 都不复制，脚本直接读原路径安装
- * 也不依赖模块守护 自动回滚关掉也能单独抓日志
+ * 也不依赖模块守护
  */
 @Composable
 fun MainPage(
@@ -113,18 +112,15 @@ fun MainPage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // 自动回滚是主页自己的开关 存在本地 不读也不改模块的 LOG_MODE
+    // 自动恢复固定开启 不再提供开关 存的是会话用的那份状态
     val autoReplace = LogConfig.autoReplace
 
     var showStartConfirm by remember { mutableStateOf(false) }
     var starting by remember { mutableStateOf(false) }
-    // 手动回滚组件：不经过崩溃检测，点了就退回预装版
-    var showRollbackConfirm by remember { mutableStateOf(false) }
     // 指定组件救砖包：可以从快照里挑，也可以不用（回滚系统预装版）
     var showRescuePick by remember { mutableStateOf(false) }
     // 快照从底部弹出 不另开页面
     var showSnapshots by remember { mutableStateOf(false) }
-    var rollingBack by remember { mutableStateOf(false) }
     // 会话与输出放单例：切到设置/关于再回来 还在跑的那一轮不会“凭空消失”
     val session = MainUiState.session
     val running = MainUiState.running
@@ -416,7 +412,7 @@ fun MainPage(
                                     append(t("上次 ", "Last ")).append(LastRun.timeText()).append(" · ").append(last)
                                 }
                             }
-                            append(t(" · 自动回滚", " · Auto-rollback")).append(if (autoReplace) t("开", " on") else t("关", " off"))
+                            append(t(" · 自动回滚", " · Auto-rollback"))
                             if (rescueCount > 0) append(t(" · 已回滚 ", " · Rolled back ")).append(rescueCount).append(t(" 次", " times"))
                             if (logSize > 0) append(" · ").append(Module.fmtSize(logSize))
                         },
@@ -494,19 +490,10 @@ fun MainPage(
             }
         }
 
-        // ---- 文件：开关 + 待测 apk ----
+        // ---- 文件：救砖组件 + 待测 apk ----
         item { SmallTitle(t("文件", "Files")) }
         item {
             SectionCard {
-                SwitchPreference(
-                    checked = autoReplace,
-                    onCheckedChange = {
-                        LogConfig.autoReplace = it
-                        LogConfig.save(context)
-                    },
-                    title = t("崩溃自动恢复", "Auto-recover"),
-                    enabled = !locked,
-                )
                 ArrowPreference(
                     title = t("救砖组件", "Rescue component"),
                     summary = if (LogConfig.componentRescue.isNotBlank()) {
@@ -532,22 +519,6 @@ fun MainPage(
                 ArrowPreference(
                     title = t("组件快照", "Component snapshots"),
                     onClick = { showSnapshots = true },
-                )
-            }
-        }
-
-        // 组件自己的区域：和测试分开，测试跑着也不会误点到
-        item {
-            SectionCard {
-                ArrowPreference(
-                    title = t("回滚组件", "Roll back component"),
-                    summary = if (rollingBack) {
-                        t("正在回滚…", "Rolling back…")
-                    } else {
-                        t("恢复到系统预装版本", "Restore the preinstalled build")
-                    },
-                    onClick = { if (!rollingBack) showRollbackConfirm = true },
-                    enabled = !locked && !rollingBack,
                 )
             }
         }
@@ -594,17 +565,16 @@ fun MainPage(
         show = showRescuePick,
         onDismiss = { showRescuePick = false },
         onPick = { snap ->
-            // 先存一份私有加固副本，避免快照本体被删后救砖失效
-            // 复制要走 root 且文件上百兆，不能压在点击回调所在的主线程上
+            // 存一份到组件救砖目录，避免快照本体被删后救砖失效
+            // 文件上百兆，不能压在点击回调所在的主线程上
             showRescuePick = false
             scope.launch {
                 val pin = Snapshots.rescueCopyPath(context, snap)
                 if (pin != null) {
                     LogConfig.componentRescue = pin
-                    LogConfig.autoReplace = true
                     LogConfig.save(context)
                 } else {
-                    UiFeedback.toast(t("加固副本失败 详见应用日志", "Failed to save the rescue copy — see the app log"))
+                    UiFeedback.toast(t("组件救砖包保存失败 详见应用日志", "Failed to save the rescue package — see the app log"))
                 }
             }
         },
@@ -612,55 +582,9 @@ fun MainPage(
             LogConfig.componentRescue = ""
             LogConfig.save(context)
             showRescuePick = false
+            scope.launch { Snapshots.clearRescueCopy(context) }
         },
     )
-
-    // 手动回滚：只卸更新层，不动用户选的任何文件，也不经过崩溃检测
-    if (showRollbackConfirm) {
-        WindowDialog(
-            show = true,
-            title = t("回滚组件", "Roll back component"),
-            summary = t(
-                "卸载组件更新，回到系统预装版本。界面会重启一次。",
-                "Remove the component update and restore the preinstalled build. System UI restarts once.",
-            ),
-            maxWidth = 560.dp,
-            onDismissRequest = { showRollbackConfirm = false },
-        ) {
-            Text(
-                "miui.systemui.plugin",
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                style = MiuixTheme.textStyles.subtitle,
-            )
-            Spacer(Modifier.height(20.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
-                TextButton(
-                    text = t("取消", "Cancel"),
-                    onClick = { showRollbackConfirm = false },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(20.dp))
-                TextButton(
-                    text = t("回滚", "Roll back"),
-                    onClick = {
-                        showRollbackConfirm = false
-                        scope.launch {
-                            rollingBack = true
-                            val err = Module.rollbackComponent()
-                            rollingBack = false
-                            if (err == null) {
-                                UiFeedback.toast(t("已回滚到预装版", "Restored the preinstalled build"))
-                            } else {
-                                UiFeedback.show(err, t("知道了", "OK"))
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
-        }
-    }
 
     SnapshotSheet(
         show = showSnapshots,

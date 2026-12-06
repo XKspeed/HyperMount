@@ -953,8 +953,8 @@ object Logcat {
  */
 object LogConfig {
 
-    /** 主页自己的「自动替换」开关 和模块的 LOG_MODE 完全无关 */
-    var autoReplace by mutableStateOf(false)
+    /** 主页测试始终自动恢复：开关已移除，不再持久化；MCP 仍可按会话单独关掉 */
+    var autoReplace by mutableStateOf(true)
 
     /**
      * 两份 apk 的路径
@@ -985,7 +985,7 @@ object LogConfig {
             .coerceIn(Logcat.MIN_SECONDS, Logcat.MAX_SECONDS)
         sizeLimitKb = p.getInt("size_kb", Logcat.DEFAULT_SIZE_KB)
             .coerceIn(Logcat.MIN_SIZE_KB, Logcat.MAX_SIZE_KB)
-        autoReplace = p.getBoolean("auto_replace", false)
+        // 旧的 auto_replace 键不再读：开关已移除，始终开启
         rescuePath = p.getString("rescue_path", "").orEmpty()
         rescueSize = p.getLong("rescue_size", 0L)
         targetPath = p.getString("target_path", "").orEmpty()
@@ -998,7 +998,6 @@ object LogConfig {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
             putInt("seconds", seconds)
             putInt("size_kb", sizeLimitKb)
-            putBoolean("auto_replace", autoReplace)
             putString("rescue_path", rescuePath)
             putLong("rescue_size", rescueSize)
             putString("target_path", targetPath)
