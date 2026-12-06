@@ -2,6 +2,8 @@ name: Build Internal
 
 # 只出包 不发布正式版：不建版本 tag、不动 update.json
 # versionCode 每次 +1 并写回 main，保证清单的代号只涨不跌（正式发版会在此基础上再 +1）
+# 版本名默认沿用仓库当前值、只加 -debug 后缀（1.5.1 → 1.5.1-debug），不再自动 +1；
+# 跳过小版本号交给正式发版，内测始终代表「仓库这一版代码」。
 # 产物同时放两处：运行页底部的 Artifacts（手动下载）与固定 tag `internal` 的 prerelease（App 内测通道直接拉）
 # 与 Release 工作流同一套签名 装过正式版的机器可以直接覆盖安装
 #
@@ -14,11 +16,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'App 版本号'
+        description: 'App 版本号（留空沿用仓库当前版本）'
         required: false
         default: ''
       module_version:
-        description: '模块版本号'
+        description: '模块版本号（留空沿用仓库当前版本）'
         required: false
         default: ''
       target:
@@ -33,12 +35,12 @@ on:
     # 每夜版从这里进来；inputs 与上面逐一对应，逻辑里统一读 inputs.* 不用改。
     inputs:
       version:
-        description: 'App 版本号'
+        description: 'App 版本号（留空沿用仓库当前版本）'
         required: false
         type: string
         default: ''
       module_version:
-        description: '模块版本号'
+        description: '模块版本号（留空沿用仓库当前版本）'
         required: false
         type: string
         default: ''
@@ -161,10 +163,6 @@ jobs:
           echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
           echo "BUILD=${BUILD}" >> "$GITHUB_ENV"
 
-          # 1.4.1 → 1.4.2
-          bump_last() {
-            printf '%s' "$1" | awk -F. 'BEGIN{OFS="."} NF>=2 && $NF ~ /^[0-9]+$/ { $NF=$NF+1 } { print }'
-          }
           # 已经带 -debug 就别叠第二层
           mark_debug() {
             case "$1" in
@@ -187,7 +185,7 @@ jobs:
             *) echo "::error::打包内容只能是 0 / 1 / 2"; exit 1 ;;
           esac
 
-          # ---- App：1.4.1 → 1.4.2 → 1.4.2-debug ----
+          # ---- App：1.5.1 → 1.5.1-debug（留空沿用仓库版本，不 +1） ----
           if [ "$TARGET" = "2" ]; then
             NAME="$CUR_NAME"
             CODE="$CUR_CODE"
@@ -195,8 +193,8 @@ jobs:
           else
             NAME="${IN_NAME#v}"
             if [ -z "$NAME" ]; then
-              NAME=$(bump_last "$CUR_NAME")
-              echo "App 版本留空 自动 +1：${CUR_NAME} → ${NAME}"
+              NAME="$CUR_NAME"
+              echo "App 版本留空 沿用仓库当前版本：${NAME}"
             fi
             NAME=$(mark_debug "$NAME")
 
@@ -210,15 +208,15 @@ jobs:
             grep -nE 'versionCode|versionName' app/build.gradle.kts
           fi
 
-          # ---- 模块：1.5.6 → 1.5.7 → 1.5.7-debug.<构建号> ----
+          # ---- 模块：1.6.1 → 1.6.1-debug.<构建号>（留空沿用仓库版本，不 +1） ----
           if [ "$TARGET" = "1" ]; then
             BASE="$MK_NAME"
             echo "只打 App 模块版本保持 ${MK_NAME}(${MK_CODE})"
           else
             BASE="${IN_MODULE#v}"
             if [ -z "$BASE" ]; then
-              BASE=$(bump_last "$MK_NAME")
-              echo "模块版本留空 自动 +1：${MK_NAME} → ${BASE}"
+              BASE="$MK_NAME"
+              echo "模块版本留空 沿用仓库当前版本：${BASE}"
             fi
           fi
           MNAME="$(mark_debug "$BASE").${BUILD}"
@@ -630,8 +628,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           # 只把 +1 后的 versionCode 带回 main，versionName 一律还原成这次构建前的值。
-          # 内测每发一次就把名字 +1，如果也跟着进仓库，正式版留空时会从被推高的名字再 +1 一次
-          # 1.1.6 发三次内测 → 仓库变 1.1.9 → 正式版直接 1.2.0，跳了两个小版本
+          # 内测名是「仓库版本 + -debug」，写进 build.gradle 只为让本次构建打出这个名字；
+          # 跟着提交回仓库的话，正式发版留空时会从这个带 -debug 的名字继续，版本号就脏了。
           # 所以仓库里的版本名永远停在「上一个正式版」，内测的代号与时间戳只属于这一次构建
           ORIG_NAME=$(git show HEAD:app/build.gradle.kts | grep -oP 'versionName\s*=\s*"\K[^"]+' | head -1)
           if [ -z "${ORIG_NAME}" ]; then
