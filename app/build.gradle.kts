@@ -17,13 +17,15 @@ val buildTimeMs = (findProperty("buildTime") as String?)?.trim()?.toLongOrNull()
 android {
     namespace = "com.xkspeed.HyperMount"
     compileSdk = 37
+    // Compose 1.13 / miuix 0.9.5-rc 要求至少 37.2
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "com.xkspeed.HyperMount"
         minSdk = 35
         targetSdk = 37
         versionCode = 41
-        versionName = "1.5.0-hotfix1"
+        versionName = "1.5.1"
 
         buildConfigField("String", "BUILD_ID", "\"$internalBuildId\"")
         // 构建时间（毫秒）：清单里的 buildTime 就是这个值 两边对不上就说明不是同一份包
@@ -96,23 +98,23 @@ dependencies {
     implementation("androidx.navigationevent:navigationevent-compose-android:1.1.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
-    // Miuix —— 小米 HyperOS 风格 UI（0.9.4 正式版，2026-09 发布）
-    implementation("top.yukonga.miuix.kmp:miuix-core-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-shader-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-squircle-android:0.9.4")
+    // Miuix —— 小米 HyperOS 风格 UI（0.9.5-rc04）
+    implementation("top.yukonga.miuix.kmp:miuix-core-android:0.9.5-rc04")
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc04")
+    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc04")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc04")
+    implementation("top.yukonga.miuix.kmp:miuix-squircle-android:0.9.5-rc04")
     // 顶栏/底栏的实时模糊（示例 App 的 BlurredBar 依赖它）
-    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.5-rc04")
     // 二级页转场 + 预测性返回（NavDisplay / NavTransitions）
-    implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-rc04")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     // 液态玻璃引擎：AGSL 渐进模糊 + 折射/内阴影/描边高光
-    // 顶栏与底栏用的是 Sonify 的同款实现，必须同版本（1.0.5 的 padding 取整行为被依赖）
-    implementation("io.github.kyant0:backdrop:1.0.5")
-    implementation("io.github.kyant0:shapes:1.0.0")
+    // 顶栏与底栏用的是 Sonify 的同款实现；backdrop 必须跟 shapes 对齐：
+    // 1.0.5 调的是 shapes 1.0 的 cornerRadii，1.0.6 起才换成 corners（对应 shapes 1.2）
+    implementation("io.github.kyant0:backdrop:1.0.6")
+    implementation("io.github.kyant0:shapes:1.2.1")
 
     // libsu —— root 命令执行（topjohnwu，Magisk 作者，2.1k star）
     // 用它的常驻 shell，避免每条命令都 fork 一个 su 进程

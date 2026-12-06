@@ -27,8 +27,9 @@ import com.xkspeed.HyperMount.ui.component.SteppedBottomSheet
 import com.xkspeed.HyperMount.ui.component.rememberSheetBackdrop
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import com.xkspeed.HyperMount.ui.util.symbolPainter
 
 /**
  * 救砖组件选择面板
@@ -82,7 +83,7 @@ fun RescuePickSheet(
                 title = t("救砖组件", "Rescue component"),
                 backdrop = backdrop,
                 expanded = expanded,
-                leadingIcon = MiuixIcons.Close,
+                leadingIcon = symbolPainter(MiuixIcons.Symbol.Close1),
                 leadingDescription = t("关闭", "Close"),
                 onLeading = onDismiss,
                 searchable = true,

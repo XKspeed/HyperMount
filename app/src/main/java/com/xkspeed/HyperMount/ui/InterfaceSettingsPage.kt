@@ -6,7 +6,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
@@ -75,6 +74,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 import kotlin.math.roundToInt
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
+import com.xkspeed.HyperMount.ui.util.g2Capsule
 
 /**
  * 守护时长：1 小时到 6 小时连续可拖，最右留一小截是「无限制」
@@ -516,7 +516,7 @@ fun InterfaceSettingsPage(
                                                 .align(Alignment.CenterStart)
                                                 .graphicsLayer { translationX = x - size.width / 2f }
                                                 .alpha(bubbleAlpha)
-                                                .clip(RoundedCornerShape(50))
+                                                .clip(g2Capsule())
                                                 .background(bubbleBg)
                                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                                         ) {

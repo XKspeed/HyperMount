@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import com.xkspeed.HyperMount.ui.util.stableStatusBarHeight
 import com.xkspeed.HyperMount.ui.util.stableStatusBarsPadding
 import androidx.compose.foundation.layout.asPaddingValues
@@ -62,7 +63,6 @@ import com.xkspeed.HyperMount.R
 import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -70,6 +70,8 @@ import com.xkspeed.HyperMount.BuildConfig
 import com.xkspeed.HyperMount.core.BuildVariant
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.components.UnofficialBanner
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import com.xkspeed.HyperMount.ui.util.symbolPainter
 
 /** 顶栏（小标题那一条）的高度 与列表顶部留白同源 */
 private val BarHeight = 54.dp
@@ -131,7 +133,7 @@ fun ScrollPage(
     overlay: @Composable BoxScope.(Backdrop) -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
-    val pageColor = MiuixTheme.colorScheme.surface
+    val pageColor = pageBackgroundColor()
 
     // isDebuggable == true 代表「不是正式证书签的」——改包重签必然落到这一支
     // debug 构建一律放行：自测包随便重签都不该出现红条
@@ -160,8 +162,13 @@ fun ScrollPage(
         modifier
             .fillMaxSize()
             // 二级页没有这层就透出一级页：NavDisplay 转场时下层还在画面里
-            .background(MiuixTheme.colorScheme.surface)
+            .background(pageBackgroundColor())
     ) {
+        // 本页的采样层往下传：页内打开的面板 / 对话框在根层渲染，
+        // 但用的是这一页的 backdrop（跨页推送时也不会拿到上一页的旧画面）
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.xkspeed.HyperMount.ui.component.LocalPageBackdrop provides backdrop,
+        ) {
         // 背景层（如关于页的流光）与列表一起录进 backdrop：
         // 顶栏玻璃（drawPlainBackdrop）采样到的就是「流光 + 列表」 折叠后透出流光而非黑底
         Box(Modifier.matchParentSize().layerBackdrop(backdrop)) {
@@ -212,6 +219,7 @@ fun ScrollPage(
         )
 
         overlay(backdrop)
+        }
     }
 }
 
@@ -279,7 +287,7 @@ private fun GlassTopBar(
     barVisible: () -> Boolean,
     smallTitleVisible: () -> Boolean,
 ) {
-    val pageColor = MiuixTheme.colorScheme.surface
+    val pageColor = pageBackgroundColor()
 
     // 玻璃材质的透明度跟随顶栏出现与否：顶栏还没出现时（顶栏透明）返回键是纯图标
     // 顶栏出现后才变成带圆玻璃底的液态玻璃钮 与原版同一时机
@@ -348,7 +356,7 @@ private fun GlassTopBar(
                         // 右上角动作键：与左上角返回键同款玻璃圆钮
                         if (onTopAction != null) {
                             val icon = topActionIcon
-                                ?: rememberVectorPainter(MiuixIcons.Close)
+                                ?: symbolPainter(MiuixIcons.Symbol.Close1)
                             Box(Modifier.padding(end = 10.dp)) {
                                 GlassBackButton(
                                     onClick = onTopAction,

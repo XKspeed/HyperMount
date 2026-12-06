@@ -62,6 +62,7 @@ static char p_selfmark[PATH_MAX];
 static char p_watchpid[PATH_MAX];
 static char p_pidfile[PATH_MAX];
 static char p_logd[PATH_MAX];       /* 全模块唯一的日志抓取进程 */
+static char p_hm[PATH_MAX];         /* 唯一的原生入口，子角色都 exec 它 */
 static char logfile[PATH_MAX + 300];
 static char rescue_apk[PATH_MAX];
 static char aim_apk[PATH_MAX];
@@ -1045,7 +1046,7 @@ static pid_t start_logcat(int clear) {
         p_logd, "--dir", moddir, "--stream", logfile,
         clear ? "--clear" : NULL, NULL,
     };
-    execv(p_logd, argv);
+    execv(p_hm, argv);
 
     /* logd 不在（旧模块 / 执行位丢失）：退回原来的做法 */
     int fd = open(logfile, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -1246,6 +1247,7 @@ int main(int argc, char **argv) {
     join(p_selfmark, sizeof p_selfmark, cfgdir, ".self_restart");
     join(p_watchpid, sizeof p_watchpid, workdir, "watch.pid");
     join(p_logd, sizeof p_logd, moddir, "bin/logd");
+    join(p_hm, sizeof p_hm, moddir, "bin/hm");
     join(rescue_apk, sizeof rescue_apk, moddir, "MiuiSystemUI.apk");
     join(aim_apk, sizeof aim_apk, moddir, "system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk");
     join(p_pidfile, sizeof p_pidfile, cfgdir, now_mode ? "action-now.pid" : "action.pid");
@@ -1452,7 +1454,7 @@ int main(int argc, char **argv) {
                 mark_self_restart();
                 out("%s", cfg.line);
                 out(L("watch_done_handoff"));
-                // 交接标记：ctl / webctl.sh 靠它判断「这一轮是交给守护了」，
+                // 交接标记：ctl 靠它判断「这一轮是交给守护了」，
                 // 不能用文案做判定 —— 文案会跟着语言变
                 raw("##HANDOFF");
                 out(L("watch_done_hint"));

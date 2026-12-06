@@ -14,10 +14,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
+import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import com.xkspeed.HyperMount.ui.util.LocalIsWideScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
+import com.xkspeed.HyperMount.ui.component.glass.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.floor
 
@@ -41,7 +42,7 @@ fun BgEffectBackground(
         modifier = modifier,
     ) {
         val isDarkTheme = isInDarkTheme()
-        val surface = MiuixTheme.colorScheme.surface
+        val surface = pageBackgroundColor()
         val deviceType = if (LocalIsWideScreen.current) DeviceType.PAD else DeviceType.PHONE
         val painter = remember(isOs3Effect) { BgEffectPainter(isOs3Effect) }
 

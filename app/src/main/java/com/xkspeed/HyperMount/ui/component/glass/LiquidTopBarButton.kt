@@ -9,7 +9,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -40,6 +39,7 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
 import top.yukonga.miuix.kmp.basic.Icon
+import com.xkspeed.HyperMount.ui.util.g2Capsule
 
 /**
  * 稳定单例 onDrawBackdrop：内联 lambda 会被 DrawBackdropElement.equals 判为参数变化
@@ -179,7 +179,7 @@ fun LiquidTopBarButton(
         Box(
             modifier = Modifier
                 .size(buttonHeight)
-                .clip(CircleShape)
+                .clip(g2Capsule())
                 .clickable(
                     interactionSource = interactionSource,
                     role = Role.Button,
@@ -193,7 +193,7 @@ fun LiquidTopBarButton(
                 )
                 .drawBackdrop(
                     backdrop = backdrop,
-                    shape = { CircleShape },
+                    shape = { g2Capsule() },
                     // 与 Sonify 底栏胶囊 / 迷你播放器收起态逐项对齐：vibrancy + blur(4dp) + lens(8,24)。
                     // lens 不用底栏的 16/32——42dp 小圆上 16dp 折射带宽占比过大，会糊成一圈。
                     effects = {
@@ -216,7 +216,7 @@ fun LiquidTopBarButton(
                     }
                 )
                 // 浅色与深色统一使用 iOS 27 双层立体描边（内缩 plusLighter 倒角 + 外圈 plusDarker 暗环）
-                .classyabaWhiteEdge(CircleShape, darkTheme = !isLightTheme)
+                .classyabaWhiteEdge(g2Capsule(), darkTheme = !isLightTheme)
                 .then(interactiveHighlight.modifier)
                 .then(
                     if (draggable) interactiveHighlight.gestureModifier

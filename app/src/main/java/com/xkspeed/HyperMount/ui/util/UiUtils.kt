@@ -3,6 +3,7 @@
 package com.xkspeed.HyperMount.ui.util
 
 import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -13,6 +14,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -20,8 +22,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
+import com.xkspeed.HyperMount.ui.component.glass.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -42,7 +45,7 @@ fun rememberBlurBackdrop(): LayerBackdrop? {
     if (!isRuntimeShaderSupported() || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
         return null
     }
-    val surfaceColor = MiuixTheme.colorScheme.surface
+    val surfaceColor = pageBackgroundColor()
     return rememberLayerBackdrop {
         drawRect(surfaceColor)
         drawContent()
@@ -117,4 +120,21 @@ fun isInDarkTheme(): Boolean {
     val surface = MiuixTheme.colorScheme.surface
     val luminance = 0.2126f * surface.red + 0.7152f * surface.green + 0.0722f * surface.blue
     return luminance < 0.5f
+}
+
+/**
+ * 页面底色：亮色用 Sonify 设置页那档分组灰，卡片仍铺白 surfaceContainer。
+ *
+ * 普通浅色 / 跟随系统（系统为亮色）→ #F2F1F6；深色与莫奈模式沿用主题 surface
+ * ——莫奈亮色的底色带取色染色，统一压成中性灰反而会跟染色卡片打架。
+ */
+@Composable
+@ReadOnlyComposable
+fun pageBackgroundColor(): Color {
+    val plainLight = when (MiuixTheme.colorSchemeMode) {
+        ColorSchemeMode.Light -> true
+        ColorSchemeMode.System -> !isSystemInDarkTheme()
+        else -> false
+    }
+    return if (plainLight) Color(0xFFF2F1F6) else MiuixTheme.colorScheme.surface
 }

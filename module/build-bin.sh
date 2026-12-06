@@ -2,15 +2,14 @@
 # ============================================================
 #  编译模块里的原生二进制
 #
-#  把 module/src 下的 .c 链成单个 module/main/bin/hm：
-#    src/watchd.c  → hm 的 watchd 入口   全局守护
-#    src/actiond.c → hm 的 actiond 入口  救砖执行体
-#    src/ctl.c     → hm 的 ctl 入口      控制命令（webctl + check）
-#    src/logd.c / probe.c / zip.c 同理
+#  把 module/src 下的 .c 链成唯一的 module/main/bin/hm：
+#    src/watchd.c  → hm watchd   全局守护
+#    src/actiond.c → hm actiond  救砖执行体
+#    src/ctl.c     → hm ctl      控制命令（webctl + check）
+#    src/logd.c / zip.c / install.c / repack.c 同理
 #
-#  bin/ 下另放 73 字节同名外壳，exec hm 并把原路径交给它分发。
-#  六个 ELF 合成一个，省掉重复的动态段、重定位和 i18n 文案表。
-#  新增源文件在 hm_main.c 里登记一行分发即可。
+#  bin/ 下只有 hm 一个文件：模块内部拉起子角色时 exec 本文件、
+#  argv[0] 写成 <模块根>/bin/<角色>，不再生成 73 字节的 sh 外壳。
 #
 #  用法:
 #    sh module/build-bin.sh          编 arm64 到 main/bin/
@@ -107,7 +106,11 @@ trap 'rm -rf "$OBJ_DIR"' EXIT INT TERM
 CFLAGS="-Oz -fno-unwind-tables -fno-asynchronous-unwind-tables \
 -ffunction-sections -fdata-sections -fvisibility=hidden \
 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation"
-LDFLAGS="-Oz -s -Wl,--gc-sections -Wl,--icf=all -Wl,-z,noseparate-code"
+# 段对齐固定 16 KB：NDK r27+ 对 arm64 默认就是它，但默认值会随工具链变，
+# 换回旧 NDK 时会悄悄退回 4 KB —— 编译不报错，装到 16 KB 页设备上却起不来。
+# 显式写死，改链接参数时也不会丢。
+LDFLAGS="-Oz -s -Wl,--gc-sections -Wl,--icf=all -Wl,-z,noseparate-code \
+-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
 
 echo "编译（API ${API}，动态链接 bionic）:"
 _any=0
@@ -142,16 +145,9 @@ fi
 chmod 755 "${OUT_DIR}/hm"
 echo "  hm  →  $(wc -c < "${OUT_DIR}/hm") 字节"
 
-# 同名外壳：90 字节，把原路径交给 hm 分发，脚本调用点不用改
-for _n in actiond ctl logd probe watchd zip; do
-    cat > "${OUT_DIR}/${_n}" <<'WRAP'
-#!/system/bin/sh
-d=${0%/*}
-[ "$d" = "$0" ] && d=.
-exec "$d/hm" "$0" "$@"
-WRAP
-    chmod 755 "${OUT_DIR}/${_n}"
-done
+# 旧版同名外壳 / 独立二进制清掉：bin/ 下只留 hm
+rm -f "${OUT_DIR}/actiond" "${OUT_DIR}/ctl" "${OUT_DIR}/logd" \
+      "${OUT_DIR}/probe" "${OUT_DIR}/watchd" "${OUT_DIR}/zip"
 
 echo "完成: $OUT_DIR"
 ls -l "$OUT_DIR"

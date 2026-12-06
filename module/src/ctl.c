@@ -59,6 +59,7 @@ static char p_watch_limit[PATH_MAX];
 static char p_watch_stop[PATH_MAX];
 static char p_watchd[PATH_MAX];
 static char p_actiond[PATH_MAX];
+static char p_hm[PATH_MAX];
 static char p_logd[PATH_MAX];
 static char p_limit_cache[PATH_MAX];
 /* 音量键校验的异步探测：pid / 结果 / 结果临时文件 / 取消标记 */
@@ -382,8 +383,10 @@ static int run_capture(char *const argv[], char *out, size_t cap) {
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
-/* 起一个脱离会话的后台进程，日志追加到 logfile（NULL 则丢弃）。返回子进程 pid。 */
-static pid_t spawn_daemon(char *const argv[], const char *logfile) {
+/* 起一个脱离会话的后台进程，日志追加到 logfile（NULL 则丢弃）。返回子进程 pid。
+ * exe 是真正执行的二进制（bin/hm），argv[0] 仍是角色路径（bin/watchd 之类），
+ * 这样 cmdline 与旧版一致，find_by_cmdline 不用跟着改。 */
+static pid_t spawn_daemon(const char *exe, char *const argv[], const char *logfile) {
     pid_t p = fork();
     if (p != 0) return p;
     setsid();
@@ -399,8 +402,7 @@ static pid_t spawn_daemon(char *const argv[], const char *logfile) {
     }
     int nul = open("/dev/null", O_RDONLY);
     if (nul >= 0) { dup2(nul, STDIN_FILENO); close(nul); }
-    /* execvp 而不是 execv：调起 "sh" 这种不带路径的名字时，execv 直接失败 */
-    execvp(argv[0], argv);
+    execv(exe, argv);
     _exit(127);
 }
 
@@ -992,50 +994,27 @@ static int cmd_test_run(const char *rescue, const char *target) {
     int lf = open(p_action_out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (lf >= 0) close(lf);
 
-    char ash[PATH_MAX];
-    join(ash, sizeof ash, moddir, "action-shell.sh");
-
-    pid_t pid = -1;
-    if (access(p_actiond, X_OK) == 0) {
-        char *argvd[] = {p_actiond, "--dir", moddir, "--test", (char *)target, NULL};
-        pid = spawn_daemon(argvd, p_action_out);
-        if (pid > 0) {
-            FILE *pf = fopen(p_action_pid, "w");
-            if (pf) { fprintf(pf, "%d\n", (int)pid); fclose(pf); }
-            usleep(1000000);
-            /* 立刻消失且没留下「交给全局守护」= exec 没成功（架构不符 / SELinux） */
-            if (!proc_alive(pid)) {
-                char *log = slurp(p_action_out);
-                int handed = log && strstr(log, "##HANDOFF");
-                free(log);
-                if (!handed) pid = -1;
-            }
-        } else {
-            pid = -1;
-        }
+    /* 原生入口只有一个：bin/hm 跑不起来（架构不符 / SELinux）就没有救砖实现 */
+    if (access(p_hm, X_OK) != 0) {
+        printf("%s", L("fail_actiond_start"));
+        return 1;
     }
 
-    /* 和脚本版一样留一手：actiond 起不来就让 shell 版接着上 */
-    if (pid < 0) {
-        FILE *lf2 = fopen(p_action_out, "a");
-        if (lf2) {
-            char ts[16];
-            time_t now = time(NULL);
-            struct tm tm;
-            localtime_r(&now, &tm);
-            strftime(ts, sizeof ts, "[%H:%M:%S] ", &tm);
-            fprintf(lf2, "%s%s", ts, L("fallback_shell"));
-            fclose(lf2);
-        }
-        char *argvs[] = {"sh", ash, "--test", (char *)target, NULL};
-        pid = spawn_daemon(argvs, p_action_out);
-        if (pid <= 0) {
-            printf("%s", L("fail_actiond_start"));
-            return 1;
-        }
+    char *argvd[] = {p_actiond, "--dir", moddir, "--test", (char *)target, NULL};
+    pid_t pid = spawn_daemon(p_hm, argvd, p_action_out);
+    if (pid > 0) {
         FILE *pf = fopen(p_action_pid, "w");
         if (pf) { fprintf(pf, "%d\n", (int)pid); fclose(pf); }
         usleep(1000000);
+        /* 立刻消失且没留下「交给全局守护」= exec 没成功 */
+        if (!proc_alive(pid)) {
+            char *log = slurp(p_action_out);
+            int handed = log && strstr(log, "##HANDOFF");
+            free(log);
+            if (!handed) pid = -1;
+        }
+    } else {
+        pid = -1;
     }
 
     if (!proc_alive(pid)) {
@@ -1235,7 +1214,7 @@ static int cmd_watch(const char *action, const char *arg) {
         FILE *lf = fopen(p_watch_limit, "w");
         if (lf) { fprintf(lf, "%ld\n", sec); fclose(lf); }
 
-        if (access(p_watchd, X_OK) != 0) {
+        if (access(p_hm, X_OK) != 0) {
             FILE *w = fopen(p_watch_out, "a");
             if (w) fprintf(w, "%s", L("fail_watchd_missing"));
             if (w) fclose(w);
@@ -1245,7 +1224,7 @@ static int cmd_watch(const char *action, const char *arg) {
         }
 
         char *argv[] = {p_watchd, "--dir", moddir, NULL};
-        pid_t pid = spawn_daemon(argv, NULL);
+        pid_t pid = spawn_daemon(p_hm, argv, NULL);
         if (pid > 0) {
             /* 等它把 pid 写出来 最多 3 秒 */
             for (int i = 0; i < 30; i++) {
@@ -1476,7 +1455,7 @@ static void cmd_log_run(void) {
     char *argv[] = {p_logd, "--dir", moddir, "--capture", NULL};
     pid_t lc = fork();
     if (lc == 0) {
-        execv(p_logd, argv);
+        execv(p_hm, argv);
 
         /* logd 不在（旧模块 / 执行位丢失）：退回原来的实现 */
         conf_get("LOG_RETENTION_DAYS", v, sizeof v, "1");
@@ -1966,6 +1945,7 @@ int main(int argc, char **argv) {
     join(p_watch_stop, sizeof p_watch_stop, workdir, "watch.stop");
     join(p_watchd, sizeof p_watchd, moddir, "bin/watchd");
     join(p_actiond, sizeof p_actiond, moddir, "bin/actiond");
+    join(p_hm, sizeof p_hm, moddir, "bin/hm");
     join(p_logd, sizeof p_logd, moddir, "bin/logd");
     join(p_limit_cache, sizeof p_limit_cache, workdir, "limit.cache");
     join(p_check_pid, sizeof p_check_pid, workdir, "check.pid");

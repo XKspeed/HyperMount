@@ -194,7 +194,7 @@ object Module {
      */
     suspend fun readState(): ModuleState = withContext(Dispatchers.IO) {
         val raw = Root.exec(
-            "sh ${Root.q(Root.script("webctl.sh"))} boot; " +
+            "${Root.q(Root.HM)} ctl boot; " +
                 "echo '##::CONF::'; cat ${Root.q(Root.CONF)} 2>/dev/null; " +
                 "echo '##::PROP::'; cat ${Root.q(Root.MODULE_PROP)} 2>/dev/null"
         )
@@ -311,7 +311,7 @@ object Module {
 
     /** 把 APK 复制到模块根并统一命名为 MiuiSystemUI.apk */
     suspend fun prepare(src: String): String = logged("prepare ${src.substringAfterLast('/')}") {
-        Root.webctl("prepare ${Root.q(src)}")
+        Root.ctl("prepare ${Root.q(src)}")
     }
 
     /**
@@ -424,10 +424,10 @@ object Module {
      */
     suspend fun testRun(target: String): String =
         logged("test-run ${target.substringAfterLast('/')}") {
-            Root.webctl("test-run ${Root.q(Root.RESCUE_APK)} ${Root.q(target)}")
+            Root.ctl("test-run ${Root.q(Root.RESCUE_APK)} ${Root.q(target)}")
         }
 
-    suspend fun stop(): String = logged("stop") { Root.webctl("stop") }
+    suspend fun stop(): String = logged("stop") { Root.ctl("stop") }
 
     /**
      * 拉起全局常驻救砖
@@ -437,13 +437,13 @@ object Module {
      */
     suspend fun watchStart(seconds: Int): String =
         logged("watch start ${if (seconds > 0) "${seconds}s" else "无限制"}") {
-            Root.webctl("watch start ${seconds.coerceAtLeast(0)}")
+            Root.ctl("watch start ${seconds.coerceAtLeast(0)}")
         }
 
-    suspend fun watchStop(): String = logged("watch stop") { Root.webctl("watch stop") }
+    suspend fun watchStop(): String = logged("watch stop") { Root.ctl("watch stop") }
 
     suspend fun watchStatus(): WatchStatus = withContext(Dispatchers.IO) {
-        val out = runCatching { Root.webctl("watch status") }.getOrDefault("")
+        val out = runCatching { Root.ctl("watch status") }.getOrDefault("")
         var st = WatchStatus()
         out.lineSequence().forEach { line ->
             val key = line.substringBefore('=', "")
@@ -506,12 +506,12 @@ object Module {
     }
 
     /**
-     * 音量键校验（scripts/check.sh）
+     * 音量键校验（hm ctl check）
      * up / down 会阻塞到用户按键或 10 秒超时 所以必须放在 IO 线程
      */
     suspend fun check(sub: String): String = withContext(Dispatchers.IO) {
         logged("check $sub") {
-            Root.exec("sh " + Root.q(Root.script("check.sh")) + " " + sub)
+            Root.exec("${Root.q(Root.HM)} ctl check $sub")
         }
     }
 
@@ -522,17 +522,17 @@ object Module {
      * 新的探测只能排队，用户取消后那一下按键会被旧进程接走，表现为「要按两次」。
      */
     suspend fun checkProbe(which: String): String = withContext(Dispatchers.IO) {
-        Root.exec("sh " + Root.q(Root.script("check.sh")) + " probe " + which)
+        Root.exec("${Root.q(Root.HM)} ctl check probe $which")
     }
 
     /** 取异步探测结果：`WAIT` 还在等键；`OK <设备>` / 错误文案 / `CANCELLED` */
     suspend fun checkResult(): String = withContext(Dispatchers.IO) {
-        Root.exec("sh " + Root.q(Root.script("check.sh")) + " result")
+        Root.exec("${Root.q(Root.HM)} ctl check result")
     }
 
     /** 掐掉后台探测进程（取消 / 离开页面） */
     suspend fun checkCancel(): String = withContext(Dispatchers.IO) {
-        Root.exec("sh " + Root.q(Root.script("check.sh")) + " cancel")
+        Root.exec("${Root.q(Root.HM)} ctl check cancel")
     }
 
     /**
@@ -543,8 +543,8 @@ object Module {
         withContext(Dispatchers.IO) {
             logged("check save") {
                 Root.exec(
-                    "sh " + Root.q(Root.script("check.sh")) +
-                        " save " + Root.q(upDev) + " " + Root.q(downDev)
+                    "${Root.q(Root.HM)} ctl check save " +
+                        Root.q(upDev) + " " + Root.q(downDev)
                 )
             }
         }
@@ -559,7 +559,7 @@ object Module {
      */
     suspend fun setRescueOff(off: Boolean): String =
         logged(if (off) "rescue off" else "rescue on") {
-            Root.webctl(if (off) "rescue off" else "rescue on $CRASH_LIMIT_MANUAL")
+            Root.ctl(if (off) "rescue off" else "rescue on $CRASH_LIMIT_MANUAL")
         }
 
     /**
@@ -588,7 +588,7 @@ object Module {
 
     /** 目录列表（root 权限 能看到 /data 下的东西） */
     suspend fun ls(dir: String): List<DirEntry> {
-        val out = Root.webctl("ls ${Root.q(dir)}")
+        val out = Root.ctl("ls ${Root.q(dir)}")
         if (out.startsWith("FAIL")) return emptyList()
         return out.lineSequence().mapNotNull { line ->
             val p = line.split('|')
@@ -612,7 +612,7 @@ object Module {
      */
     suspend fun tailLog(lines: Int = 400): String = withContext(Dispatchers.IO) {
         // 走日志专用 shell：业务命令（复制 apk、装组件）占着默认会话时 这里也能刷
-        Root.execLog("sh ${Root.q(Root.script("webctl.sh"))} output $lines")
+        Root.execLog("${Root.q(Root.HM)} ctl output $lines")
     }
 
     fun fmtSize(bytes: Long): String = when {

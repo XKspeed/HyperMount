@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,9 +66,12 @@ import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.xkspeed.HyperMount.ui.util.g2Shape
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Search
+import com.xkspeed.HyperMount.ui.util.symbolPainter
+import androidx.compose.ui.graphics.painter.Painter
 
 /**
  * 标题行 = 条上方 2dp + 指示条 4dp + 按钮 46dp，合计 52dp。
@@ -170,7 +172,7 @@ fun GlassSheetHeader(
     title: String,
     backdrop: Backdrop,
     expanded: Boolean,
-    leadingIcon: ImageVector,
+    leadingIcon: Painter,
     leadingDescription: String,
     onLeading: () -> Unit,
     leadingTintAlpha: Float = 1f,
@@ -250,7 +252,7 @@ fun GlassSheetHeader(
                 .padding(top = HANDLE_TOP_GAP)
                 .width(HANDLE_WIDTH)
                 .height(HANDLE_HEIGHT)
-                .clip(RoundedCornerShape(2.dp))
+                .clip(g2Shape(2.dp))
                 .background(MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.25f)),
         )
 
@@ -323,7 +325,7 @@ fun GlassSheetHeader(
                         LiquidTopBarButton(
                             onClick = onLeading,
                             backdrop = backdrop,
-                            icon = rememberVectorPainter(leadingIcon),
+                            icon = leadingIcon,
                             contentDescription = leadingDescription,
                             modifier = Modifier.align(Alignment.CenterStart),
                             iconSize = HEADER_ICON,
@@ -393,7 +395,7 @@ fun GlassSheetHeader(
                         // 按压缩放时跟着玻璃一起动（放外面的话玻璃放大、图标不动）
                         if (searchable) {
                             Icon(
-                                imageVector = MiuixIcons.Search,
+                                painter = symbolPainter(MiuixIcons.Symbol.Search),
                                 contentDescription = if (searching) null else t("搜索", "Search"),
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
@@ -411,7 +413,7 @@ fun GlassSheetHeader(
                             ) {
                                 // 只画图标：动作已经交给整块背景那条手势按落点分了
                                 HeaderIcon(
-                                    icon = MiuixIcons.Close,
+                                    icon = symbolPainter(MiuixIcons.Symbol.Close1),
                                     description = if (searching) {
                                         t("退出搜索", "Exit search")
                                     } else {
@@ -479,7 +481,7 @@ fun GlassSheetHeader(
 /** 标题行右侧的一格：只画图标，底色与点击都由外面那条胶囊统一给 */
 @Composable
 private fun HeaderIcon(
-    icon: ImageVector,
+    icon: Painter,
     description: String,
 ) {
     Box(
@@ -487,7 +489,7 @@ private fun HeaderIcon(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = icon,
+            painter = icon,
             contentDescription = description,
             modifier = Modifier.size(HEADER_ICON),
             tint = MiuixTheme.colorScheme.onSurface,

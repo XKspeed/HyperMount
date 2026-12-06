@@ -2,18 +2,25 @@
 
 package com.xkspeed.HyperMount.ui.component
 
-import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,6 +29,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -38,25 +47,32 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogWindowProvider
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.shadow.Shadow
+import com.kyant.shapes.UnevenRoundedRectangle
 import com.xkspeed.HyperMount.ui.SheetFeedback
 import com.xkspeed.HyperMount.ui.UiFeedback
-import top.yukonga.miuix.kmp.layout.BottomSheetDefaults
-import top.yukonga.miuix.kmp.theme.LocalDismissState
+import com.xkspeed.HyperMount.ui.component.glass.glassBlurScale
+import com.xkspeed.HyperMount.ui.util.g2Capsule
+import com.xkspeed.HyperMount.ui.util.isInDarkTheme
+import top.yukonga.miuix.kmp.material.EdgeStrokes
+import top.yukonga.miuix.kmp.material.edgeStroke
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowBottomSheet
 
 /** 能拉到的最高处：屏幕高度的 80% */
 private const val SHEET_MAX_FRACTION = 0.80f
@@ -73,9 +89,24 @@ private const val SHEET_START_FRACTION = 0.50f
  * 已经缩到底、还继续往下拖这么多就关面板。
  *
  * 滚动容器在顶部不会消费下拉位移，但它的过滚动特效会把这截吃掉，
- * 传不到面板自己的关闭手势 —— 所以由 [SteppedBottomSheet] 自己攒位移判关闭。
+ * 传不到面板自己的关闭手势 —— 所以由 [SheetWindow] 自己攒位移判关闭。
  */
 private val PULL_DOWN_TO_DISMISS = 72.dp
+
+/** 面板顶部圆角：与库默认一致 */
+private val SHEET_CORNER = 28.dp
+
+/** 库原来的拖拽手柄区高度：标题行走 offset 时按它算，别改 */
+private val SHEET_HANDLE_AREA = 24.dp
+
+/**
+ * 面板内容距屏幕左右边的基准留白。
+ *
+ * 旧版走库的 `WindowBottomSheet`，默认 `insideMargin = 24dp`（水平），整块内容
+ * （含标题与列表）都在这层内边距里；改成根层自绘后要自己补回来。
+ * 调用方的 `contentPadding` 叠在这层之上，与旧版口径一致。
+ */
+private val SHEET_INSIDE_MARGIN = 24.dp
 
 /**
  * 标题行里的控件（左主操作 / 右侧胶囊）按住时，让面板自己的拖动暂时让位。
@@ -90,32 +121,25 @@ val LocalHeaderControlHeld = compositionLocalOf<(Boolean) -> Unit> { {} }
 /**
  * 高度可连续调节的底部弹出（全项目统一）
  *
+ * **渲染在页面根层**（[OverlayHost]），不是独立 Dialog 窗口：
+ * 只有这样才采得到页面 backdrop，面板才能做成和 miuix Glass Component 同一套的
+ * 玻璃（60dp 背景模糊 + 表面色层 + bloom 描边）。拖动 / 档位 / 键盘这些行为全是
+ * 我们自己这一套，没有换成库的玻璃弹层。
+ *
  * 高度 = min(内容自然高度, 当前比例 × 屏高)，比例在 50% 与 80% 之间无极滑动：
  * - 打开时停在「内容高度，最多半屏」
  * - 内容比半屏矮时，面板就是内容那么高，不再有硬性留白
  * - 上滑连续撑高，到 80% 封顶，之后上滑才交给内容自己滚
  * - 内容已经贴顶时下拉，连续收回；缩到起点再往下就关面板
  *
- * 只有「被 80%（或过程中某一比例）卡住」时才有得缩：内容本来就矮、面板已是自然高度，
- * 下拉直接走关闭，不会先空滑一段。
- *
- * @param title 库自带标题栏的文字。要往标题行左右塞按钮、或者让标题行变形
- *   （比如展开成整行搜索栏）时改用下面的 [header]
- * @param header 自绘标题行，替代 [title]。回调参数是「是否已经拉到最高」，
- *   用来做只在高档出现的样式。它浮在内容之上、不跟着列表滚，
- *   内容会从它底下滚过去 —— 顶栏的模糊/玻璃才采得到东西
- * @param headerHeight [header] 的高度。内容首项会空出这段，滚起来才不会被标题行压住第一行
- * @param headerLift 把 [header] 往上抬多少，用来吃掉库拖拽把手下方的留白
- *   （把手下沿到内容起点有 10dp 空白，抬这么多按钮才能真正贴着手柄）。
- *   内容首项的空高会同步减掉这一段
- * @param hideHandle 隐藏库自带的拖拽指示条（拖拽手势仍然可用）。
- *   需要把条形画在更靠上的位置时用它 —— 库的条固定在手柄区正中，
- *   标题行一旦上移就会把条盖住
- * @param contentPadding 内容四周留白。高度受比例约束，这里的 padding 算在面板高度内
- * @param scrollResetKey 同一个面板里换内容（比如列表 → 单条详情）时把滚动位置归零。
- *   高度差一大截时，新内容会带着上一屏的偏移停在半截，看着像"瞬移"
- * @param headerDragEnabled 标题行能不能拖着调高度。标题行里有输入框时关掉，
- *   否则横向选词会被竖直拖动抢走
+ * @param title 简单标题，自绘 [header] 时不生效
+ * @param header 自绘标题行，回调参数是「是否已经拉到最高」
+ * @param headerHeight [header] 的高度，内容首项会空出这段
+ * @param headerLift 把 [header] 往上抬多少，用来吃掉面板顶端的留白
+ * @param hideHandle 隐藏顶部拖拽条（拖拽手势仍然可用）
+ * @param contentPadding 内容四周留白
+ * @param scrollResetKey 换内容时把滚动位置归零
+ * @param headerDragEnabled 标题行能不能拖着调高度
  */
 @Composable
 fun SteppedBottomSheet(
@@ -133,6 +157,75 @@ fun SteppedBottomSheet(
     bottomBar: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val entry = remember { OverlayEntry() }
+    // 在页面这一层取：面板本体在根层组合，拿不到页面的 CompositionLocal。
+    // 取不到（面板写在 ScrollPage 之外）就退回实色面，不拿别的页面的采样层凑数
+    val pageBackdrop = LocalPageBackdrop.current
+
+    // 面板开着的期间，页面层那条提示会被面板盖住：让页面那处宿主退场，
+    // 改由面板自己这份接力
+    DisposableEffect(show) {
+        if (show) UiFeedback.onSheetShown()
+        onDispose { if (show) UiFeedback.onSheetHidden() }
+    }
+
+    // 页面离开组合时把登记撤掉，别留一个孤儿宿主
+    DisposableEffect(Unit) {
+        onDispose { if (OverlayHost.sheet === entry) OverlayHost.sheet = null }
+    }
+
+    // 每次重组刷新一次内容（闭包捕获最新的参数与状态）；关闭后还要靠它把
+    // show=false 送进去，退场动画跑完再撤登记
+    SideEffect {
+        if (show) OverlayHost.sheet = entry
+        if (OverlayHost.sheet === entry) {
+            entry.update {
+                SheetWindow(
+                    show = show,
+                    backdrop = pageBackdrop,
+                    title = title,
+                    contentPadding = contentPadding,
+                    header = header,
+                    headerHeight = headerHeight,
+                    headerLift = headerLift,
+                    hideHandle = hideHandle,
+                    headerDragEnabled = headerDragEnabled,
+                    scrollResetKey = scrollResetKey,
+                    bottomBar = bottomBar,
+                    onDismissRequest = onDismissRequest,
+                    onClosed = {
+                        if (OverlayHost.sheet === entry) OverlayHost.sheet = null
+                    },
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 根层上的面板本体：遮罩 + 滑入滑出 + 玻璃面 + 原有的高度/拖动逻辑。
+ *
+ * 与旧版（WindowBottomSheet）的差别只有两点：进出场动画自己画，
+ * 关面板不再走库的 dismiss，而是回调 [onDismissRequest]。
+ */
+@Composable
+private fun SheetWindow(
+    show: Boolean,
+    backdrop: Backdrop?,
+    title: String?,
+    contentPadding: PaddingValues,
+    header: (@Composable (expanded: Boolean) -> Unit)?,
+    headerHeight: Dp,
+    headerLift: Dp,
+    hideHandle: Boolean,
+    headerDragEnabled: Boolean,
+    scrollResetKey: Any?,
+    bottomBar: (@Composable () -> Unit)?,
+    onDismissRequest: () -> Unit,
+    onClosed: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val density = LocalDensity.current
     val screenPx = with(density) { screenHeight.toPx() }
@@ -145,11 +238,20 @@ fun SteppedBottomSheet(
     // 缩到底以后继续下拉累积的距离，够长了就关面板
     var pullDown by remember { mutableFloatStateOf(0f) }
 
+    val progress = remember { Animatable(0f) }
+    var mounted by remember { mutableStateOf(false) }
+
     LaunchedEffect(show) {
         if (show) {
+            mounted = true
             fraction = SHEET_START_FRACTION
             pullDown = 0f
             scrollState.scrollTo(0)
+            progress.animateTo(1f, spring(dampingRatio = 0.9f, stiffness = 380f))
+        } else if (mounted) {
+            progress.animateTo(0f, tween(200))
+            mounted = false
+            onClosed()
         }
     }
 
@@ -158,110 +260,125 @@ fun SteppedBottomSheet(
         if (show) scrollState.scrollTo(0)
     }
 
-    // 面板是独立 window，页面层那条提示会被它整个盖住：
-    // 开着的时候让页面那处宿主退场，改由下面窗口内这份接力
-    DisposableEffect(show) {
-        if (show) UiFeedback.onSheetShown()
-        onDispose { if (show) UiFeedback.onSheetHidden() }
+    if (!mounted) return
+
+    BackHandler(enabled = show) { onDismissRequest() }
+
+    val p = progress.value
+    val isLight = !isInDarkTheme()
+    val shape = remember {
+        UnevenRoundedRectangle(
+            topStart = SHEET_CORNER,
+            topEnd = SHEET_CORNER,
+            bottomEnd = 0.dp,
+            bottomStart = 0.dp,
+        )
     }
+    // 与 miuix GlassBottomSheet 同口径：浅色 0.72 白、深色 0.72 的 #1C1C1E
+    val surfaceColor =
+        if (isLight) Color.White.copy(alpha = 0.72f) else Color(0xFF1C1C1E).copy(alpha = 0.72f)
 
-    WindowBottomSheet(
-        show = show,
-        // 自绘标题行时把库的标题栏整个让空，否则两行会叠在一起
-        title = if (header == null) title else null,
-        // 和页面同色：库默认给的是 background（中性底色），莫奈取色下跟页面的
-        // surface 有色差，看着就像"弹窗没跟主题走"
-        backgroundColor = MiuixTheme.colorScheme.surface,
-        dragHandleColor = if (hideHandle) Color.Transparent else BottomSheetDefaults.dragHandleColor(),
-        onDismissRequest = onDismissRequest,
-    ) {
-        // 必须在 content 内部取：这是库在里面 provides 的，外面拿不到
-        val dismiss: (() -> Unit)? = LocalDismissState.current
-        val pullThreshold = with(density) { PULL_DOWN_TO_DISMISS.toPx() }
+    val pullThreshold = with(density) { PULL_DOWN_TO_DISMISS.toPx() }
 
-        // 弹窗是独立 Dialog window。主 window 在 Manifest 里设了 adjustNothing（底层不避让），
-        // Dialog 会继承它导致弹窗内的 imePadding 拿不到键盘高度。这里把弹窗窗口单独钉成
-        // adjustNothing：窗口尺寸不随键盘变，避让完全交给下面的 imePadding 手动做，
-        // 这样只有弹窗内容会顶上去，页面底层纹丝不动。
-        val view = LocalView.current
-        DisposableEffect(view) {
-            var parent = view.parent
-            while (parent != null) {
-                if (parent is DialogWindowProvider) {
-                    parent.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
-                    break
+    /**
+     * 一套比例调整逻辑，两个入口共用：
+     * - 列表贴顶时的下拉、上滑 → nestedScroll（在列表上拖）
+     * - 标题行上的拖动 → 自己那条 draggable（标题行是浮层，列表收不到那里的手势）
+     *
+     * 返回 true 表示这段位移真的改了 [fraction]（nestedScroll 据此决定消不消费）；
+     * 累积够了下拉关闭时返回 false —— 那截位移本来就要让给列表的过滚动特效。
+     */
+    val dragBy: (Float) -> Boolean = { dy ->
+        // 面板已经等于内容高度，意味着再缩也只能缩掉内容
+        val contentBound = actualPx > 0 && actualPx < fraction * screenPx - 2f
+        when {
+            dy < 0f -> {
+                pullDown = 0f
+                if (contentBound || fraction >= SHEET_MAX_FRACTION) {
+                    false
+                } else {
+                    fraction = (fraction - dy / screenPx).coerceAtMost(SHEET_MAX_FRACTION)
+                    true
                 }
-                parent = parent.parent
             }
-            onDispose { }
-        }
-
-        /**
-         * 一套比例调整逻辑，两个入口共用：
-         * - 列表贴顶时的下拉、上滑 → nestedScroll（在列表上拖）
-         * - 标题行上的拖动 → 自己那条 draggable（标题行是浮层，列表收不到那里的手势）
-         *
-         * 返回 true 表示这段位移真的改了 [fraction]（nestedScroll 据此决定消不消费）；
-         * 累积够了下拉关闭时返回 false —— 那截位移本来就要让给列表的过滚动特效。
-         */
-        val dragBy: (Float) -> Boolean = { dy ->
-            // 面板已经等于内容高度，意味着再缩也只能缩掉内容
-            val contentBound = actualPx > 0 && actualPx < fraction * screenPx - 2f
-            when {
-                dy < 0f -> {
+            dy > 0f && scrollState.value == 0 -> {
+                if (!contentBound && fraction > SHEET_START_FRACTION) {
+                    // 先把已经撑开的部分收回去
                     pullDown = 0f
-                    if (contentBound || fraction >= SHEET_MAX_FRACTION) {
-                        false
-                    } else {
-                        fraction = (fraction - dy / screenPx).coerceAtMost(SHEET_MAX_FRACTION)
-                        true
-                    }
-                }
-                dy > 0f && scrollState.value == 0 -> {
-                    if (!contentBound && fraction > SHEET_START_FRACTION) {
-                        // 先把已经撑开的部分收回去
+                    fraction = (fraction - dy / screenPx).coerceAtLeast(SHEET_START_FRACTION)
+                    true
+                } else {
+                    // 没得缩了，继续下拉就是要关面板
+                    pullDown += dy
+                    if (pullDown >= pullThreshold) {
                         pullDown = 0f
-                        fraction = (fraction - dy / screenPx).coerceAtLeast(SHEET_START_FRACTION)
-                        true
-                    } else {
-                        // 没得缩了，继续下拉就是要关面板
-                        pullDown += dy
-                        if (pullDown >= pullThreshold) {
-                            pullDown = 0f
-                            if (dismiss != null) dismiss() else onDismissRequest()
-                        }
-                        false
+                        onDismissRequest()
                     }
+                    false
                 }
-                else -> false
             }
+            else -> false
         }
-        val currentDragBy by rememberUpdatedState(dragBy)
+    }
+    val currentDragBy by rememberUpdatedState(dragBy)
 
-        val nested = remember(density, pullThreshold) {
-            object : NestedScrollConnection {
-                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
-                    if (currentDragBy(available.y)) available else Offset.Zero
+    val nested = remember(density, pullThreshold) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+                if (currentDragBy(available.y)) available else Offset.Zero
 
-                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
-                    Velocity.Zero
-            }
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                Velocity.Zero
         }
+    }
+    val headerDrag = rememberDraggableState { delta -> dragBy(delta) }
 
-        // 标题行那块是浮层，压在手柄和列表之上：里面每颗按钮都会吃掉命中，
-        // 列表的 scrollable 和库自带的手柄手势都收不到，表现就是"按住图标拖不动面板"。
-        // 这里在标题行容器上自挂一条竖直拖动，和上面那套比例逻辑共用
-        val headerDrag = rememberDraggableState { delta -> dragBy(delta) }
+    Box(Modifier.fillMaxSize()) {
+        // 遮罩：和 GlassBottomSheet 的 ScrimColor 一致（20% 黑），跟着进出场渐变
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = p }
+                .background(Color.Black.copy(alpha = 0.2f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismissRequest,
+                ),
+        )
 
         Box(
             Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                // 列表贴顶时的上滑 / 下拉交给这套比例逻辑
                 .nestedScroll(nested)
-                // 高度不写死：内容矮就按内容高，内容多才涨到比例上限
+                // 出场时整块往下推走（高度在绘制期才知道，用图层自己的 size）
+                .graphicsLayer { translationY = (1f - p) * size.height }
+                .then(
+                    if (backdrop != null) {
+                        Modifier
+                            .drawBackdrop(
+                                backdrop = backdrop,
+                                shape = { shape },
+                                effects = { blur(60.dp.toPx() * glassBlurScale) },
+                                highlight = { null },
+                                shadow = { Shadow.Default },
+                                innerShadow = { null },
+                                onDrawSurface = { drawRect(surfaceColor) },
+                            )
+                            .edgeStroke(
+                                shape = shape,
+                                stroke = if (isLight) EdgeStrokes.MiddleLight else EdgeStrokes.MiddleDark,
+                            )
+                    } else {
+                        Modifier.background(MiuixTheme.colorScheme.surface, shape)
+                    }
+                )
+                // 内容裁进面板形状；放在 drawBackdrop 之后，投影不会被裁掉
+                .clip(shape)
                 .heightIn(max = screenHeight * fraction)
                 .onSizeChanged { actualPx = it.height }
-                // 只有弹窗自己避让键盘：键盘高度和导航栏高度取较大值，别叠成两段。
-                // 主 window 已是 adjustNothing，这层 ime  inset 只在弹窗窗口里有意义。
                 .windowInsetsPadding(
                     WindowInsets.ime.union(WindowInsets.navigationBars)
                         .only(WindowInsetsSides.Bottom)
@@ -271,31 +388,42 @@ fun SteppedBottomSheet(
                 Modifier
                     .fillMaxWidth()
                     .verticalScroll(scrollState)
+                    .padding(horizontal = SHEET_INSIDE_MARGIN)
                     .padding(contentPadding),
             ) {
-                // 标题行是浮层，这里空出它的高度：第一项从它下面开始，
-                // 但整块仍然可以滚进它的模糊层里（滚上去就被糊掉）
+                // 库原来有一块 24dp 的拖拽手柄区，内容从它下面开始；
+                // 标题行按 -headerLift 上移正好贴到面板顶。这里把这块补回来，
+                // 几何与旧版完全一致，改动只发生在材质与宿主上
+                Spacer(Modifier.height(SHEET_HANDLE_AREA))
+                // 标题行是浮层，这里空出它的高度
                 val gap = (headerHeight - headerLift).coerceAtLeast(0.dp)
                 if (header != null && gap > 0.dp) {
                     Spacer(Modifier.height(gap))
+                } else if (header == null && title != null) {
+                    top.yukonga.miuix.kmp.basic.Text(
+                        text = title,
+                        style = MiuixTheme.textStyles.title2,
+                        // 水平留白由外层 Column 的 SHEET_INSIDE_MARGIN 给（旧版库里
+                        // 标题行的左右边距也来自 insideMargin，标题自己不再叠 24dp）
+                        modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+                    )
                 }
                 content()
-                // 给贴底的操作栏让位：最后一行能滚到它上面，不会被盖住
                 if (bottomBar != null) {
                     Spacer(Modifier.height(76.dp))
                 }
             }
             if (header != null) {
-                // 控件按住期间把 header 拖动关掉：header 浮层盖在列表上，命中到不了
-                // 列表，但这条 draggable 还在 —— 按住按钮下滑会被当拖面板、甚至关掉。
-                // 控件在 pointerInput 里 set(true/false)，这里即时停用。
                 var controlHeld by remember { mutableStateOf(false) }
                 Box(
                     Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        // 往手柄方向抬一点，按钮才能真的贴着拖拽条
-                        .offset(y = -headerLift)
+                        // 旧版里标题行也在库的 insideMargin 内，这里同步补上，
+                        // 标题行的按钮才不会比列表更贴屏幕边
+                        .padding(horizontal = SHEET_INSIDE_MARGIN)
+                        // 面板顶就是内容顶（库那 24dp 手柄区用 Column 里的 Spacer 补的），
+                        // 所以这里不再上移，贴在面板顶即可
                         .height(headerHeight)
                         .draggable(
                             state = headerDrag,
@@ -311,25 +439,31 @@ fun SteppedBottomSheet(
                     }
                 }
             }
-            // 多选操作栏：贴面板底边、浮在内容之上
+            if (header == null && !hideHandle) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp)
+                        .size(width = 45.dp, height = 4.dp)
+                        .clip(g2Capsule())
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.18f)),
+                )
+            }
             if (bottomBar != null) {
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
+                        .padding(horizontal = SHEET_INSIDE_MARGIN + 12.dp)
                         .padding(bottom = 12.dp),
                 ) {
                     bottomBar()
                 }
             }
-            // 提示条：画在面板自己的窗口里、贴面板底边。页面那份压不过这个 window，
-            // 只能在这里再挂一份；浮在内容之上，列表滚到底也盖不住它。
-            // 有多选栏时抬到它上方，批量操作的结果提示才看得见
             SheetFeedback(
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = SHEET_INSIDE_MARGIN + 16.dp)
                     .padding(bottom = if (bottomBar != null) 76.dp else 12.dp),
             )
         }

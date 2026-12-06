@@ -61,8 +61,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -134,6 +132,7 @@ import com.xkspeed.HyperMount.ui.components.LiquidSelectHost
 import com.xkspeed.HyperMount.ui.components.LiquidSelectPreference
 import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
+import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarsPadding
 import com.xkspeed.HyperMount.ui.util.stableStatusBarsPadding
@@ -157,6 +156,8 @@ import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.xkspeed.HyperMount.ui.util.g2Shape
+import com.xkspeed.HyperMount.ui.util.g2Capsule
 
 /** 引导总步数：欢迎 / 权限 / 协议 / 基础设置 / 音量键 / 完成 */
 private const val ONBOARD_STEPS = 6
@@ -352,7 +353,7 @@ fun OobePage(
 
     // 状态栏图标跟着页面明暗走：深色页用浅色图标，浅色页用深色图标
     // 首页 / 完成页跟随系统主题，和其余页口径一致
-    val surface = MiuixTheme.colorScheme.surface
+    val pageColor = pageBackgroundColor()
     val darkPage = isInDarkTheme()
     val view = LocalView.current
     DisposableEffect(darkPage, view, step) {
@@ -472,7 +473,7 @@ fun OobePage(
         targetValue = if (step == STEP_WELCOME) {
             if (homeDark) Color(0xFF121216) else WelcomePaper
         } else {
-            MiuixTheme.colorScheme.surface
+            pageBackgroundColor()
         },
         animationSpec = tween(500),
         label = "onboardBg",
@@ -620,7 +621,7 @@ fun OobePage(
                         val target = hypot(size.width, size.height)
                         val r = spec.radius + (target - spec.radius) * revealProgress.value
                         clipPath(Path().apply { addOval(Rect(spec.center, r)) }) {
-                            drawRect(surface)
+                            drawRect(pageColor)
                             this@drawWithContent.drawContent()
                         }
                     },
@@ -753,7 +754,7 @@ private fun WelcomeNextButton(
                 alpha = appear.value
             }
             .size(96.dp)
-            .clip(CircleShape)
+            .clip(g2Capsule())
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -770,7 +771,7 @@ private fun WelcomeNextButton(
                     if (backdrop != null) {
                         Modifier.textureBlur(
                             backdrop = backdrop,
-                            shape = CircleShape,
+                            shape = g2Capsule(),
                             blurRadius = 150f,
                             noiseCoefficient = BlurDefaults.NoiseCoefficient,
                             colors = BlurDefaults.blurColors(blendColors = btnBlend),
@@ -822,7 +823,7 @@ internal fun NextPillButton(
                 scaleY = scale
                 alpha = if (enabled) 1f else 0.35f
             }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(g2Shape(16.dp))
             .background(MiuixTheme.colorScheme.primary)
             .clickable(
                 enabled = enabled,
@@ -914,7 +915,7 @@ private fun WelcomeLogo(
                 if (sampleMark) {
                     Modifier.textureBlur(
                         backdrop = backdrop,
-                        shape = RoundedCornerShape(25.dp),
+                        shape = g2Shape(25.dp),
                         blurRadius = 150f,
                         noiseCoefficient = BlurDefaults.NoiseCoefficient,
                         colors = BlurDefaults.blurColors(blendColors = nameBlend),
@@ -1271,7 +1272,7 @@ private fun WelcomeBrand(
                     if (sampleText) {
                         Modifier.textureBlur(
                             backdrop = backdrop,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = g2Shape(16.dp),
                             blurRadius = 150f,
                             noiseCoefficient = BlurDefaults.NoiseCoefficient,
                             colors = BlurDefaults.blurColors(blendColors = nameBlend),
@@ -1425,7 +1426,6 @@ internal fun StepScaffold(
     // 返回键用二级界面那颗玻璃圆钮：它要采样底下的内容才成玻璃，
     // 所以整页先录进一层 layer，按钮自己浮在采样层之上（否则会拍到自己）
     val backdrop = kyantRememberLayerBackdrop()
-    val surface = MiuixTheme.colorScheme.surface
 
     // 标题抽成可复用块：其它步骤页紧跟图标，音量页脱离流钉到屏幕 35% 处
     val titleBlock: @Composable () -> Unit = {
@@ -1477,14 +1477,14 @@ internal fun StepScaffold(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(surface)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(pageBackgroundColor())) {
         Column(
             Modifier
                 .fillMaxSize()
                 .kyantLayerBackdrop(backdrop)
                 // 不透明底放在 layer 里面：圆形转场撤掉遮罩后，底下那层还在渐变的欢迎页背景
                 // 就不会透出来（否则会看到一次「闪回首页」）
-                .background(surface)
+                .background(pageBackgroundColor())
                 .stableStatusBarsPadding(),
         ) {
             // 顶部 56dp 只占位，返回键浮在这层之上
@@ -2011,7 +2011,7 @@ private fun HollowActionButton(
     val blend = remember(onDark, OobeTuning.colors(onDark).toList()) {
         brandNameBlend(onDark = onDark)
     }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = g2Shape(16.dp)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(

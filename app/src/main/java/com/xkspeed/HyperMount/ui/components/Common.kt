@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
@@ -60,6 +58,7 @@ import com.xkspeed.HyperMount.ui.UiConfigState
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.bottomBarTopOffset
 import com.xkspeed.HyperMount.ui.component.glass.frostedCapsule
+import com.xkspeed.HyperMount.ui.component.glass.glassCapsule
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -69,8 +68,27 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.xkspeed.HyperMount.ui.util.g2RectPath
+import com.xkspeed.HyperMount.ui.util.g2Shape
+import com.xkspeed.HyperMount.ui.util.g2Capsule
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import com.xkspeed.HyperMount.ui.util.symbolPainter
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur as kyantBlur
+import com.kyant.backdrop.shadow.Shadow
+import com.xkspeed.HyperMount.ui.component.LocalPageBackdrop
+import com.xkspeed.HyperMount.ui.component.OverlayEntry
+import com.xkspeed.HyperMount.ui.component.OverlayHost
+import com.xkspeed.HyperMount.ui.component.glass.glassBlurScale
+import com.xkspeed.HyperMount.ui.util.isInDarkTheme
+import top.yukonga.miuix.kmp.material.EdgeStrokes
+import top.yukonga.miuix.kmp.material.edgeStroke
 
 /**
  * 分组卡片
@@ -104,11 +122,16 @@ fun SectionCard(
                 drawContent()
                 if (glow.value > 0f) {
                     val stroke = 2.dp.toPx()
-                    drawRoundRect(
-                        color = accent.copy(alpha = glow.value),
-                        topLeft = Offset(stroke / 2f, stroke / 2f),
+                    val path = g2RectPath(
                         size = Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = CornerRadius(16.dp.toPx() - stroke / 2f),
+                        radius = 16.dp,
+                        layoutDirection = layoutDirection,
+                        density = this,
+                    )
+                    path.translate(Offset(stroke / 2f, stroke / 2f))
+                    drawPath(
+                        path = path,
+                        color = accent.copy(alpha = glow.value),
                         style = Stroke(width = stroke),
                     )
                 }
@@ -143,9 +166,9 @@ fun Modifier.locateHighlight(target: LocateTarget): Modifier {
     return drawBehind {
         val alpha = glow.value
         if (alpha > 0.001f) {
-            drawRoundRect(
+            drawPath(
+                path = g2RectPath(size, 14.dp, layoutDirection, this),
                 color = accent.copy(alpha = 0.16f * alpha),
-                cornerRadius = CornerRadius(14.dp.toPx()),
             )
         }
     }
@@ -243,7 +266,7 @@ private fun StepButton(text: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(34.dp)
-            .clip(CircleShape)
+            .clip(g2Capsule())
             .background(MiuixTheme.colorScheme.surfaceContainer)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -263,28 +286,114 @@ fun StatusDot(color: androidx.compose.ui.graphics.Color, size: Int = 9) {
     Box(
         Modifier
             .size(size.dp)
-            .clip(CircleShape)
+            .clip(g2Capsule())
             .background(color)
     )
 }
 
-/** Miuix 风格对话框 */
+/**
+ * Miuix 风格对话框（根层玻璃）
+ *
+ * 和 [SteppedBottomSheet] 一样走 [OverlayHost]：只有回到页面根层，
+ * 才能采到页面 backdrop、做出与 miuix GlassDialog 同一套的玻璃
+ * （60dp 模糊 + 0.72 表面 + bloom 描边）。
+ */
 @Composable
 fun MiuixDialog(
     title: String,
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    val entry = remember { OverlayEntry() }
+    // 页面里调用时用页面的采样层；App 根层调用（无 root 提示）退回最近登记的那份
+    val pageBackdrop = LocalPageBackdrop.current ?: OverlayHost.backdrop
+
+    DisposableEffect(Unit) {
+        onDispose { if (OverlayHost.dialog === entry) OverlayHost.dialog = null }
+    }
+
+    SideEffect {
+        OverlayHost.dialog = entry
+        entry.update {
+            DialogWindow(
+                title = title,
+                backdrop = pageBackdrop,
+                onDismiss = onDismiss,
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DialogWindow(
+    title: String,
+    backdrop: Backdrop?,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    BackHandler { onDismiss() }
+
+    val isLight = !isInDarkTheme()
+    val shape = remember { g2Shape(28.dp) }
+    val surfaceColor =
+        if (isLight) Color.White.copy(alpha = 0.72f) else Color(0xFF1C1C1E).copy(alpha = 0.72f)
+
+    // 入场：从小一号淡入，跟系统对话框的观感对齐
+    val appear = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, tween(180)) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = appear.value }
+            .background(Color.Black.copy(alpha = 0.2f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = MiuixTheme.colorScheme.surface,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 40.dp)
+                .graphicsLayer {
+                    val s = 0.94f + 0.06f * appear.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .then(
+                    if (backdrop != null) {
+                        Modifier
+                            .drawBackdrop(
+                                backdrop = backdrop,
+                                shape = { shape },
+                                effects = { kyantBlur(60.dp.toPx() * glassBlurScale) },
+                                highlight = { null },
+                                shadow = { Shadow.Default },
+                                innerShadow = { null },
+                                onDrawSurface = { drawRect(surfaceColor) },
+                            )
+                            .edgeStroke(
+                                shape = shape,
+                                stroke = if (isLight) EdgeStrokes.MiddleLight else EdgeStrokes.MiddleDark,
+                            )
+                    } else {
+                        Modifier.background(MiuixTheme.colorScheme.surface, shape)
+                    }
+                )
+                .clip(shape)
+                // 吃掉点击，别穿透到遮罩
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(horizontal = 24.dp, vertical = 20.dp),
         ) {
-            Column(Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
+            Column {
                 Text(title, style = MiuixTheme.textStyles.title2, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(14.dp))
                 content()
@@ -315,7 +424,7 @@ fun DialogActions(
 fun BackIcon(onClick: () -> Unit, modifier: Modifier = Modifier) {
     IconButton(modifier = modifier, onClick = onClick) {
         Icon(
-            imageVector = MiuixIcons.Back,
+            painter = symbolPainter(MiuixIcons.Symbol.Back),
             contentDescription = t("返回", "Back"),
             tint = MiuixTheme.colorScheme.onBackground,
         )
@@ -336,7 +445,8 @@ fun BackIcon(onClick: () -> Unit, modifier: Modifier = Modifier) {
  * - 位置相对**实测的底栏顶边**（[bottomBarTopOffset]）：标准条贴底、悬浮条还多一层 inset，
  *   写死 64/70 一换样式就错位
  * - 材质跟当前底栏走：标准底栏用实心 surfaceContainer（就是应用里其它卡片的颜色，
- *   背景是 surface，压上去才看得出是张卡）；液态胶囊底栏走 [frostedCapsule] 与底栏同一块料
+ *   背景是 surface，压上去才看得出是张卡）；液态胶囊底栏走 [glassCapsule] / [frostedCapsule]
+ *   与底栏同一块料（玻璃开着是玻璃，关掉是磨砂）
  * - 拿不到 backdrop（安全模式 / 页面没给）时退回实心 surface 卡片
  *
  * 高度变化（按钮文案换行之类）不影响布局：列表的底部间距由调用方单独给。
@@ -416,7 +526,8 @@ private enum class ActionTone { Accent, Danger }
 /**
  * 单张操作卡：材质跟着当前底栏走，看着才是同一套
  *
- * - 液态胶囊底栏：走 [frostedCapsule]，和底栏一样有黑色环绕描边 + 白提亮高光
+ * - 液态胶囊底栏：玻璃开着走 [glassCapsule]（blur 4dp + 折射透镜 + 内阴影，与底栏容器同参数）；
+ *   玻璃关掉走 [frostedCapsule]（磨砂 12dp）。两者都带黑色环绕描边 + 白提亮高光
  * - 标准底栏：底栏是一条平面磨砂条，卡片就用应用里其它卡片的 surfaceContainer 实心
  *   （页面底层是 surface，这里实心提一层才看得出是张卡；不能跟着底栏做半透明，
  *   深色下会和纯黑背景糊成一片，只剩文字悬空）
@@ -441,8 +552,11 @@ private fun ActionCard(
             .then(
                 when {
                     backdrop == null -> Modifier.background(solid, ActionCardShape)
-                    // 液态玻璃底栏是磨砂胶囊：卡片跟着用同一块料
-                    UiConfigState.iosBottomBar -> Modifier.frostedCapsule(backdrop, ActionCardShape)
+                    // 液态胶囊底栏：卡片用同一块料 —— 玻璃开着走玻璃（折射 + 同一套描边高光），
+                    // 关掉才退回磨砂
+                    UiConfigState.iosBottomBar ->
+                        if (UiConfigState.enableBlur) Modifier.glassCapsule(backdrop, ActionCardShape)
+                        else Modifier.frostedCapsule(backdrop, ActionCardShape)
                     // 标准底栏：实心卡片，不带描边与投影
                     else -> Modifier.background(solid, ActionCardShape)
                 }

@@ -70,7 +70,7 @@ fun ThirdPartyLicensesPage(
         ),
         OssLibrary(
             name = "Miuix",
-            version = t("0.9.4（含内嵌导航）", "0.9.4 (with embedded navigation)"),
+            version = t("0.9.5-rc04（含内嵌导航）", "0.9.5-rc04 (with embedded navigation)"),
             license = "Apache-2.0",
             website = "https://github.com/compose-miuix-ui/miuix",
         ),
@@ -81,10 +81,10 @@ fun ThirdPartyLicensesPage(
             website = "https://github.com/Kyant0/AndroidLiquidGlass",
         ),
         OssLibrary(
-            name = "kyant shapes",
-            version = "1.0.0",
+            name = "Kyant Shapes",
+            version = t("1.2.1（G2 连续曲率圆角）", "1.2.1 (G2 continuous corners)"),
             license = "Apache-2.0",
-            website = "https://github.com/Kyant0/shapes",
+            website = "https://github.com/Kyant0/Shapes",
         ),
         OssLibrary(
             name = "libsu",

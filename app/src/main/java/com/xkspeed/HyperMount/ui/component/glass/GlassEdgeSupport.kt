@@ -43,7 +43,7 @@ internal class GlassRuntimeShaderCache {
  *
  * 同一个 shader 连续赋值两次会触发 Android 侧的重新绑定（每帧一次），先清空再设可避免。
  */
-@Suppress("DEPRECATION")
+@Suppress("DEPRECATION", "DEPRECATION_ERROR")
 internal fun Paint.setGlassRuntimeShader(shader: RuntimeShader?) {
     val frameworkPaint = asFrameworkPaint()
     if (shader != null && frameworkPaint.shader === shader) {

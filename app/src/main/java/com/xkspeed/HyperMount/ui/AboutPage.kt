@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -82,6 +81,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
+import com.xkspeed.HyperMount.ui.util.g2Shape
 
 /**
  * 关于页（设置页最下面的入口 点进来的二级页）
@@ -333,7 +333,7 @@ private fun UpdateCard(
     onOpenSaved: (String) -> Unit = {},
     failedAction: String,
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = g2Shape(16.dp)
 
     // 目标填充量：下载中按实时进度，下好一次铺满
     val target = when (stage) {
@@ -424,7 +424,7 @@ private fun UpdateCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(g2Shape(14.dp))
                                 .background(colorScheme.primary.copy(alpha = 0.10f)),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -443,7 +443,7 @@ private fun UpdateCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(g2Shape(14.dp))
                                 .background(colorScheme.primary.copy(alpha = 0.10f)),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -607,7 +607,7 @@ private fun AboutLogo(
                     if (sampleMark) {
                         Modifier.textureBlur(
                             backdrop = backdrop,
-                            shape = RoundedCornerShape(28.dp),
+                            shape = g2Shape(28.dp),
                             blurRadius = 150f,
                             noiseCoefficient = BlurDefaults.NoiseCoefficient,
                             colors = BlurDefaults.blurColors(blendColors = iconBlend),
@@ -636,7 +636,7 @@ private fun AboutLogo(
                     if (backdrop != null) {
                         Modifier.textureBlur(
                             backdrop = backdrop,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = g2Shape(16.dp),
                             blurRadius = 150f,
                             noiseCoefficient = BlurDefaults.NoiseCoefficient,
                             colors = BlurDefaults.blurColors(blendColors = logoBlend),
@@ -699,7 +699,7 @@ private fun FrostedCard(
                 if (backdrop != null) {
                     Modifier.textureBlur(
                         backdrop = backdrop,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = g2Shape(16.dp),
                         blurRadius = 60f,
                         noiseCoefficient = BlurDefaults.NoiseCoefficient,
                         colors = BlurDefaults.blurColors(blendColors = cardBlend),

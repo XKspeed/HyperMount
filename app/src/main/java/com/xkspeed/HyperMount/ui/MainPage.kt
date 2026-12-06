@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,9 +75,6 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.More
-import top.yukonga.miuix.kmp.icon.extended.Settings
-import top.yukonga.miuix.kmp.icon.extended.Update
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -86,6 +82,10 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.window.WindowDialog
 import kotlin.math.roundToInt
 import com.xkspeed.HyperMount.ui.component.mountOverScrollVertical
+import com.xkspeed.HyperMount.ui.util.g2Capsule
+import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.icon.symbol.Update
+import com.xkspeed.HyperMount.ui.util.symbolPainter
 
 /** 有新版本时的绿色胶囊 */
 private val UpdateGreen = Color(0xFF2E7D32)
@@ -322,14 +322,14 @@ fun MainPage(
                 Row(
                     modifier = Modifier
                         .padding(start = 8.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(g2Capsule())
                         .background(UpdateGreen)
                         .clickable(onClick = onOpenAbout)
                         .padding(horizontal = 9.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = MiuixIcons.Update,
+                        painter = symbolPainter(MiuixIcons.Symbol.Update),
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(12.dp),
@@ -379,7 +379,7 @@ fun MainPage(
         // 右上角：进配置页（抓取时长 / 日志大小判定）
         // 用齿轮：底栏「设置」已经换成扳手 这里再放齿轮不会撞
         onTopAction = onOpenConfig,
-        topActionIcon = rememberVectorPainter(MiuixIcons.Settings),
+        topActionIcon = symbolPainter(MiuixIcons.Symbol.Settings),
         topActionDescription = t("配置", "Config"),
         topActionIconSize = TopBarTuning.MENU_ICON_SIZE.dp,
     ) {

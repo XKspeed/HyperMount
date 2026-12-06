@@ -11,10 +11,10 @@ import java.io.File
 /**
  * 把已安装的「日志版」模块重打成给新用户用的「挂载界面」包并分享。
  *
- * 产物结构和打 zip 全在模块根目录的 repack.sh 里（它照搬用户提供的 KSU
- * 挂载包模板：完整 update-binary + 极简 customize.sh + META-INF，用内置
- * zip），这里只负责以 root 跑脚本、再把产物交给系统分享。
- * module.prop 的 5 个字段 + system.prop 开关由表单传入，作为位置参数交给脚本。
+ * 产物结构和打 zip 全在模块的 bin/hm repack 里（照搬用户提供的 KSU
+ * 挂载包模板：完整 update-binary + 极简 customize.sh + META-INF，
+ * 用内置 zip），这里只负责以 root 跑二进制、再把产物交给系统分享。
+ * module.prop 的 5 个字段 + system.prop 开关由表单传入，作为位置参数。
  */
 object ModuleExport {
 
@@ -35,9 +35,8 @@ object ModuleExport {
 
     /** @return null 成功；否则一句能直接显示的原因 */
     suspend fun export(context: Context, fields: Fields): String? = withContext(Dispatchers.IO) {
-        val repack = "${Root.MODULE_DIR}/repack.sh"
-        if (Root.exec("[ -f ${Root.q(repack)} ] && echo 1 || echo 0").trim() != "1") {
-            return@withContext t("模块里没有 repack.sh，先更新模块", "repack.sh missing — update the module first")
+        if (Root.exec("[ -x ${Root.q(Root.HM)} ] && echo 1 || echo 0").trim() != "1") {
+            return@withContext t("模块里没有可执行的 bin/hm，先更新模块", "bin/hm missing — update the module first")
         }
 
         val shareDir = File(context.cacheDir, "share").apply { mkdirs() }
@@ -51,7 +50,7 @@ object ModuleExport {
             shq(fields.description),
             if (fields.includeSysProp) "1" else "0",
         ).joinToString(" ")
-        val out = Root.exec("sh ${Root.q(repack)} ${args}")
+        val out = Root.exec("${Root.q(Root.HM)} repack ${args}")
 
         if (!zip.isFile || zip.length() <= 0L) {
             val first = out.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()

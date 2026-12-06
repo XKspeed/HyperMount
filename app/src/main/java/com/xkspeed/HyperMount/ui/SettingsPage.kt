@@ -45,7 +45,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Theme
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import com.xkspeed.HyperMount.ui.components.LiquidSelectHost
@@ -55,6 +54,8 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 import kotlin.math.roundToInt
+import top.yukonga.miuix.kmp.icon.symbol.Theme
+import com.xkspeed.HyperMount.ui.util.symbolPainter
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -132,7 +133,7 @@ fun SettingsPage(
         listState = listState,
         // 主题入口挪到右上角：与返回键同款玻璃圆钮 图标用 Miuix 的 Theme
         onTopAction = onOpenUiSettings,
-        topActionIcon = rememberVectorPainter(MiuixIcons.Theme),
+        topActionIcon = symbolPainter(MiuixIcons.Symbol.Theme),
         topActionDescription = t("界面与主题", "Interface & theme"),
         // 尺寸与位移走调试页那几项 默认 24dp 居中
         topActionIconSize = TopBarTuning.actionIconSize.dp,

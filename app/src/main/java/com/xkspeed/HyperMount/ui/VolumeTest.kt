@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.xkspeed.HyperMount.core.AppLog
 import com.xkspeed.HyperMount.core.Module
 import com.xkspeed.HyperMount.i18n.t
+import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarsPadding
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -243,7 +244,7 @@ fun VolumeTest(
         }
     }
 
-    val surface = MiuixTheme.colorScheme.surface
+    val pageColor = pageBackgroundColor()
     val bold = SpanStyle(fontWeight = FontWeight.Bold)
     val statusTitle: AnnotatedString = when (phase) {
         VolPhase.Idle, VolPhase.Failed -> AnnotatedString(
@@ -262,7 +263,7 @@ fun VolumeTest(
         VolPhase.Passed -> AnnotatedString(t("已校验完成", "Verified"))
     }
 
-    Box(modifier.fillMaxSize().background(surface)) {
+    Box(modifier.fillMaxSize().background(pageColor)) {
         // 版式照引导页其它步骤页：玻璃返回键 + 居中图示（翻倍到 140dp）+ 32sp 状态标题
         StepScaffold(
             title = "",

@@ -279,15 +279,11 @@ chmod 755 "${MAIN}"/bin/* 2>/dev/null
 rm -rf "${BIN_TMP}"
 echo "原生二进制（本次新编）: $(cd "${MAIN}/bin" && ls -l | awk 'NR>1{printf "%s %s字节  ", $9, $5}')"
 
-# 六个二进制都是源码编出来的，缺一不可（build-bin.sh 已保证全编出，这里再兜一道）
-# logd 是日志抓取的唯一入口，少了它各调用方会退回自己起 logcat
-# zip 由 src/zip.c 编出（安卓系统没有 zip，repack.sh 导出要靠它）
-for _bin in watchd actiond ctl logd probe zip; do
-    [ -x "${MAIN}/bin/${_bin}" ] || {
-        echo "错误: main/bin/${_bin} 不存在，编译未完整产出"
-        exit 1
-    }
-done
+# bin/ 下只有 hm 一个文件：所有角色都在里面按 argv 分发
+[ -x "${MAIN}/bin/hm" ] || {
+    echo "错误: main/bin/hm 不存在，编译未完整产出"
+    exit 1
+}
 
 # ---------- 复制到临时目录，在副本上剥注释 ----------
 PACK=$(mktemp -d) || { echo "错误: 无法创建临时目录"; exit 1; }
@@ -362,11 +358,8 @@ printf "  ----------------------------------------------------------------\n"
 printf "  合计 %d 个文件：%d → %d 字节，减少 %d（%d%%）\n" "${N_FILE}" "${B_TOTAL}" "${A_TOTAL}" "${SAVE}" "${PCT}"
 
 # ---------- 权限 ----------
-chmod 755 "${PACK}/service.sh" "${PACK}/service-shell.sh" \
-    "${PACK}/customize.sh" "${PACK}/repack.sh" "${PACK}/action.sh" "${PACK}/action-shell.sh" \
-    "${PACK}/config/log.sh" "${PACK}/scripts/webctl.sh" "${PACK}/scripts/webctl-shell.sh" \
-    "${PACK}/scripts/check.sh" "${PACK}/scripts/check-shell.sh" 2>/dev/null
-# 原生二进制必须可执行
+# 只剩三个 Magisk 强制要求的 sh 入口；业务逻辑全在 bin/hm
+chmod 755 "${PACK}/service.sh" "${PACK}/customize.sh" "${PACK}/action.sh" 2>/dev/null
 [ -d "${PACK}/bin" ] && chmod 755 "${PACK}"/bin/* 2>/dev/null
 
 # ---------- 打包 ----------

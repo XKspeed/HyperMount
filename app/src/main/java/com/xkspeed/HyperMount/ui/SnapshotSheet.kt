@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,12 +71,15 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Download
-import top.yukonga.miuix.kmp.icon.extended.Edit
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
+import com.xkspeed.HyperMount.ui.util.g2Shape
+import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Delete
+import top.yukonga.miuix.kmp.icon.symbol.Download
+import top.yukonga.miuix.kmp.icon.symbol.Edit
+import com.xkspeed.HyperMount.ui.util.symbolPainter
+import androidx.compose.ui.graphics.painter.Painter
 
 /** √2：「＋」转成「×」后外接正方形缩到 1/√2，放大这么多才等大 */
 private const val ROOT_TWO = 1.41421356f
@@ -228,14 +230,14 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(g2Shape(18.dp))
                 .background(MiuixTheme.colorScheme.surfaceContainer)
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MultiBarButton(
                 text = t("重命名", "Rename"),
-                icon = MiuixIcons.Edit,
+                icon = symbolPainter(MiuixIcons.Symbol.Edit),
                 tint = MiuixTheme.colorScheme.onSurface,
             ) {
                 if (selectedOrdered.isEmpty()) {
@@ -247,7 +249,7 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
             }
             MultiBarButton(
                 text = t("导出", "Export"),
-                icon = MiuixIcons.Download,
+                icon = symbolPainter(MiuixIcons.Symbol.Download),
                 tint = MiuixTheme.colorScheme.onSurface,
                 // 需求：把 download 的箭头反向（朝上＝导出）
                 flipIcon = true,
@@ -294,7 +296,7 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
             }
             MultiBarButton(
                 text = t("删除", "Delete"),
-                icon = MiuixIcons.Delete,
+                icon = symbolPainter(MiuixIcons.Symbol.Delete),
                 tint = MiuixTheme.colorScheme.error,
             ) {
                 if (selectedOrdered.isEmpty()) {
@@ -330,7 +332,7 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                 title = title,
                 backdrop = backdrop,
                 expanded = expanded,
-                leadingIcon = MiuixIcons.Add,
+                leadingIcon = symbolPainter(MiuixIcons.Symbol.Add),
                 leadingDescription = if (multiSelect) {
                     t("取消多选", "Exit selection")
                 } else if (capturing) {
@@ -734,7 +736,7 @@ private fun PackingSpinner() {
 @Composable
 private fun RowScope.MultiBarButton(
     text: String,
-    icon: ImageVector,
+    icon: Painter,
     tint: Color,
     flipIcon: Boolean = false,
     onClick: () -> Unit,
@@ -742,13 +744,13 @@ private fun RowScope.MultiBarButton(
     Column(
         Modifier
             .weight(1f)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(g2Shape(12.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
-            imageVector = icon,
+            painter = icon,
             contentDescription = text,
             modifier = Modifier
                 .size(22.dp)
@@ -775,7 +777,7 @@ private fun SnapshotRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(g2Shape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -836,7 +838,7 @@ internal fun SheetGroup(
     Column(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(g2Shape(16.dp))
             .background(MiuixTheme.colorScheme.surfaceContainer),
         content = content,
     )

@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -85,6 +84,7 @@ import com.xkspeed.HyperMount.ui.components.BottomActionBarGap
 import com.xkspeed.HyperMount.ui.components.BottomActionCardHeight
 import com.xkspeed.HyperMount.ui.component.glass.trackBottomBarTop
 import com.xkspeed.HyperMount.ui.util.LocalIsWideScreen
+import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
 import com.xkspeed.HyperMount.ui.util.shouldShowSplitPane
 import kotlinx.coroutines.Dispatchers
@@ -104,13 +104,9 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
-import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
-import top.yukonga.miuix.kmp.icon.extended.Home
-import top.yukonga.miuix.kmp.icon.extended.Layers
-import top.yukonga.miuix.kmp.icon.extended.Settings
 import kotlinx.serialization.Serializable
 import top.yukonga.miuix.kmp.nav.core.NavDisplay
 import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
@@ -125,6 +121,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarsPadding
+import com.xkspeed.HyperMount.ui.util.g2Shape
 
 @Serializable
 sealed interface Route : NavKey {
@@ -943,6 +940,7 @@ fun App() {
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     NavDisplay(
         backStack = backStack,
         // 转场用 MiuixDefault 圆角裁剪直接读系统圆角 和 LiftArc 一致
@@ -950,7 +948,7 @@ fun App() {
         transition = NavTransitions.MiuixDefault,
         effects = NavDisplayEffects(
             cornerClipRadius = rememberNavSystemCornerRadius(),
-            backdropColor = MiuixTheme.colorScheme.surface,
+            backdropColor = pageBackgroundColor(),
         ),
     ) {
         entry<Route.Main> {
@@ -1174,7 +1172,7 @@ fun App() {
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 48.dp),
-                shape = RoundedCornerShape(22.dp),
+                shape = g2Shape(22.dp),
                 color = MiuixTheme.colorScheme.surface,
             ) {
                 Column(
@@ -1404,6 +1402,10 @@ fun App() {
         }
     }
 
+    // 根层弹层：放在 NavDisplay 之后，任何路由（含二级页）都能用
+    com.xkspeed.HyperMount.ui.component.OverlayHostLayer()
+    }
+
     // 没有 root：直接给两个选择 别让用户点进一堆"操作失败"
     if (showRootDialog) {
         MiuixDialog(
@@ -1544,11 +1546,20 @@ private fun MainScaffold(
     }
 
     // 底栏采样源：kyant backdrop 采样整个页面内容（含滚动中的列表）
-    val surfaceColor = MiuixTheme.colorScheme.surface
+    val surfaceColor = pageBackgroundColor()
     val backdrop = kyantRememberLayerBackdrop()
     // 标准底栏走 miuix 的 textureBlur（材质与 miuix-example 一致），需要它自己的一份采样层：
     // 只在标准底栏模式下挂到内容层，液态玻璃模式不录制 不会白花这份开销
     val standardBarBackdrop = rememberBlurBackdrop()
+    // 根层弹层在 App 最外层，这里把页面这份 backdrop 登记过去给它采样
+    androidx.compose.runtime.SideEffect {
+        com.xkspeed.HyperMount.ui.component.OverlayHost.backdrop = backdrop
+    }
+    // 离开这一页（推到二级页）时把采样层撤掉：留着旧图层会让弹层采到一帧冻住的画面，
+    // 弹层这时退回实色面，比采样到黑图安全
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { com.xkspeed.HyperMount.ui.component.OverlayHost.backdrop = null }
+    }
     CompositionLocalProvider(LocalIsWideScreen provides shouldShowSplitPane()) {
         // 底栏是浮在内容上的（内容延伸到它后面 玻璃采样才有东西）
         // 所以不走 Scaffold 的 bottomBar —— 那会把内容顶开 玻璃后面就是空背景
@@ -1674,6 +1685,7 @@ private fun MainScaffold(
                             BottomActionCardHeight + 8.dp,
                     ),
             )
+
         }
     }
 }

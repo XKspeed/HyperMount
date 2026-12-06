@@ -29,13 +29,12 @@ object Root {
     const val MODULE_PROP = "$MODULE_DIR/module.prop"
 
     /**
-     * 模块脚本目录
+     * 模块唯一的原生入口。
      *
-     * 新版模块叫 scripts，v1.5.6 及更早还是 webroot。用户先更新 App 再更新模块
-     * （或者反过来）时两边目录名会对不上，所以第一次用到时探测一次并缓存，不写死。
+     * 模块端已经全面去 shell：业务逻辑都在 bin/hm 里，check / webctl 不再有
+     * 对应的 .sh 文件，App 直接执行二进制并把子命令传进去。
      */
-    @Volatile
-    private var scriptDirCache: String? = null
+    const val HM = "$MODULE_DIR/bin/hm"
 
     private var appContext: android.content.Context? = null
 
@@ -60,23 +59,10 @@ object Root {
                 .also { logShell = it }
         }
 
-    fun scriptDir(): String =
-        scriptDirCache ?: detectScriptDir().also { scriptDirCache = it }
-
-    private fun detectScriptDir(): String {
-        val out = exec(
-            "if [ -f $MODULE_DIR/scripts/webctl.sh ]; then echo scripts; " +
-                "elif [ -f $MODULE_DIR/webroot/webctl.sh ]; then echo webroot; fi"
-        )
-        return out.lineSequence().map { it.trim() }
-            .lastOrNull { it == "scripts" || it == "webroot" } ?: "scripts"
-    }
-
-    /** 模块脚本目录下的某个脚本（webctl.sh / check.sh） */
-    fun script(name: String): String = "$MODULE_DIR/${scriptDir()}/$name"
+    fun scriptDir(): String = "scripts"
 
     /** 脚本的运行时状态目录（pid、日志都在这里） */
-    fun workDir(): String = "$MODULE_DIR/${scriptDir()}/.work"
+    fun workDir(): String = "$MODULE_DIR/scripts/.work"
 
     /** 在 Application.onCreate 里调一次 必须在任何 Shell.cmd 之前  */
     fun init(context: android.content.Context) {
@@ -131,9 +117,9 @@ object Root {
         out.lineSequence().firstOrNull()?.trim() == "0"
     }
 
-    /** 跑 webctl.sh 的子命令 */
-    suspend fun webctl(args: String): String =
-        execAsync("sh \"${script("webctl.sh")}\" $args")
+    /** 跑 bin/hm 的 ctl 子命令（check / boot / watch / rescue / ls / output …） */
+    suspend fun ctl(args: String): String =
+        execAsync("${q(HM)} ctl $args")
 
     /** 给路径加 shell 引号（路径里有空格、括号、中文都不能出事） */
     fun q(path: String): String = "\"" + path.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

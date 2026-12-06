@@ -23,9 +23,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CornerSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.blur as contentBlur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -100,10 +101,14 @@ import kotlin.math.min
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowUpDown
-import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+import com.xkspeed.HyperMount.ui.util.g2RectPath
+import com.xkspeed.HyperMount.ui.util.g2Shape
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.CallOutMenu
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
+import com.xkspeed.HyperMount.ui.util.symbolPainter
 
 /*
  * 液态玻璃下拉（逐值移植自 Sonify `ui/widgets/basic/LiquidDropdown.kt`
@@ -532,14 +537,9 @@ private fun LiquidDropdownContent(
             if (w <= 0f || h <= 0f) return@drawBehind
             val baseAlpha = (32 * alpha).toInt().coerceIn(0, 255)
             val blurRadius = 16f * this.density
-            val radius = PopupCornerRadius.toPx().coerceAtMost(min(w, h) / 2f)
-            val nativePath = android.graphics.Path().apply {
-                addRoundRect(
-                    r[0], r[1], r[0] + w, r[1] + h,
-                    radius, radius,
-                    android.graphics.Path.Direction.CW,
-                )
-            }
+            val shadowPath = g2RectPath(Size(w, h), PopupCornerRadius, layoutDirection, this)
+            shadowPath.translate(Offset(r[0], r[1]))
+            val nativePath = shadowPath.asAndroidPath()
             val paint = android.graphics.Paint().apply {
                 color = android.graphics.Color.argb(baseAlpha, 0, 0, 0)
                 maskFilter = BlurMaskFilter(
@@ -584,13 +584,11 @@ private fun LiquidDropdownContent(
                                 val w = r[2].coerceAtLeast(0f)
                                 val h = r[3].coerceAtLeast(0f)
                                 if (w <= 0f || h <= 0f) return@drawBehind
-                                drawRoundRect(
+                                val path = g2RectPath(Size(w, h), PopupCornerRadius, layoutDirection, this)
+                                path.translate(Offset(r[0], r[1]))
+                                drawPath(
+                                    path = path,
                                     color = containerColor.copy(alpha = fallbackSurfaceAlpha),
-                                    topLeft = androidx.compose.ui.geometry.Offset(r[0], r[1]),
-                                    size = Size(w, h),
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(
-                                        PopupCornerRadius.toPx().coerceAtMost(min(w, h) / 2f),
-                                    ),
                                 )
                             }
                         },
@@ -703,16 +701,10 @@ private class PanelRectShape(
         val r = rectProvider()
         val w = r[2].coerceAtLeast(0f)
         val h = r[3].coerceAtLeast(0f)
-        val radius = with(density) { cornerRadius.toPx().coerceAtMost(min(w, h) / 2f) }
-        return Outline.Rounded(
-            androidx.compose.ui.geometry.RoundRect(
-                left = r[0],
-                top = r[1],
-                right = r[0] + w,
-                bottom = r[1] + h,
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius),
-            ),
-        )
+        // 面板本身也要 G2：直接铺普通圆角会跟内容行、边光差一个弧度
+        val path = g2RectPath(Size(w, h), cornerRadius, layoutDirection, density)
+        path.translate(Offset(r[0], r[1]))
+        return Outline.Generic(path)
     }
 }
 
@@ -876,7 +868,7 @@ fun LiquidDropdownRow(
     // 跟手滑选：面板下发状态时，行不再挂 clickable（两个手势状态互相抢事件正是
     // 「先按住再滑动会跳状态」的根因），改由面板手势层统一命中 + 执行 + 画高亮
     val dragSelect = LocalDropdownPanelDragSelect.current
-    val rowShape = RoundedCornerShape(17.dp)
+    val rowShape = g2Shape(17.dp)
     Row(
         modifier = modifier
             .padding(
@@ -920,7 +912,7 @@ fun LiquidDropdownRow(
             softWrap = !marquee,
         )
         Image(
-            imageVector = MiuixIcons.Basic.Check,
+            painter = symbolPainter(MiuixIcons.Symbol.Ok),
             contentDescription = null,
             colorFilter = ColorFilter.tint(if (selected) selectedColor else Color.Transparent),
             modifier = Modifier.size(20.dp),
@@ -1046,13 +1038,18 @@ fun LiquidSelectPreference(
                     )
                     Spacer(Modifier.width(8.dp))
                 }
+                // 与 miuix 下拉同一个箭头（CallOutMenu）：
+                // 布局占位仍是旧的 10×16（决定行尾宽度与面板锚点），
+                // 实际按 14×32 溢出绘制 —— 与官方 DropdownArrowEndAction 一致
                 Image(
-                    imageVector = MiuixIcons.Basic.ArrowUpDown,
+                    painter = symbolPainter(MiuixIcons.Symbol.CallOutMenu, SymbolWeights.Light),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(actionColor),
                     modifier = Modifier
                         .size(width = 10.dp, height = 16.dp)
-                        .align(Alignment.CenterVertically),
+                        .align(Alignment.CenterVertically)
+                        .wrapContentSize(unbounded = true)
+                        .size(width = 14.dp, height = 32.dp),
                 )
             }
         },
@@ -1111,10 +1108,13 @@ fun LiquidSelectHost(
                 Spacer(Modifier.width(8.dp))
             }
             Image(
-                imageVector = MiuixIcons.Basic.ArrowUpDown,
+                painter = symbolPainter(MiuixIcons.Symbol.CallOutMenu, SymbolWeights.Light),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(colorScheme.onSurfaceVariantActions),
-                modifier = Modifier.size(width = 10.dp, height = 16.dp),
+                modifier = Modifier
+                    .size(width = 10.dp, height = 16.dp)
+                    .wrapContentSize(unbounded = true)
+                    .size(width = 14.dp, height = 32.dp),
             )
         },
         onFractionProgress = { state.fraction = it.fraction },

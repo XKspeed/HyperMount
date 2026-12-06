@@ -10,7 +10,7 @@
 - **记录**：累计崩溃次数 判断是否需要救砖 记日志 
 - **回退**：把救砖界面装回去并重启 SystemUI 
 
-应用不做任何系统改动 它只做三件事：读状态 写配置 调 `webctl.sh` 
+应用不做任何系统改动 它只做三件事：读状态 写配置 调 `bin/hm`
 
 ## 目录结构 {#layout}
 
@@ -22,20 +22,14 @@
 ├── system/system_ext/priv-app/MiuiSystemUI/
 │   └── MiuiSystemUI.apk           待测界面：当前换进去的那一份
 ├── config/settings.conf           运行参数（应用写的都在这）
-├── config/functions.sh            脚本函数（升级时整体替换 不碰用户配置）
-├── scripts/                       应用调用的脚本目录
-│   ├── webctl.sh                  应用调用的入口（转交给 bin/ctl）
-│   ├── webctl-shell.sh            webctl 的 shell 实现（ctl 起不来时用）
-│   ├── check.sh                   音量键校验（转交给 bin/ctl check）
-│   └── check-shell.sh             校验的 shell 实现
-├── bin/ctl                        控制命令（状态 / 准备 / 测试 / 校验）
-├── bin/watchd                     常驻救砖守护（arm64 单进程）
-├── bin/actiond                    救砖执行体（抓日志 / 判定 / 替换）
-├── service.sh                     开机入口（转交给 bin/ctl boot-start）
-├── service-shell.sh               开机逻辑的 shell 实现
-├── action.sh                      转交给 bin/actiond（管理器「操作」按钮跑的是它）
-└── action-shell.sh                救砖执行体的 shell 版（actiond 起不来时用）
+├── language/                      安装时按系统语言裁剪后的文案表
+├── bin/hm                         唯一的原生程序（守护 / 救砖 / 控制 / 打包全在里面）
+├── service.sh                     开机入口（exec bin/hm ctl boot-start）
+├── action.sh                      管理器「操作」按钮入口（exec bin/hm actiond）
+└── customize.sh                   安装入口（Magisk 要求 sh；业务转交 bin/hm install）
 ```
+
+模块端没有业务 shell：`bin/` 下只有 `hm` 一个文件，`scripts/` 只在运行期生成状态目录。
 
 日志默认不记录 需要先在设置页选一个日志目录
 

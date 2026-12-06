@@ -68,8 +68,8 @@ static char p_guard[PATH_MAX];
 static char p_limit[PATH_MAX];
 static char p_stop[PATH_MAX];
 static char p_selfmark[PATH_MAX];
-static char p_shell[PATH_MAX];      /* action-shell.sh：C 版起不来时的完整实现 */
 static char p_actiond[PATH_MAX];
+static char p_hm[PATH_MAX];         /* 唯一的原生入口，子角色都 exec 它 */
 
 static int WINDOW = 30;
 static int COUNT = 3;
@@ -314,12 +314,10 @@ static void fire(int n) {
             dup2(fd, STDERR_FILENO);
             if (fd > STDERR_FILENO) close(fd);
         }
-        /* 优先用 C 版；它不存在或 exec 不了（权限 / 架构）再用 sh 那份 */
-        if (access(p_actiond, X_OK) == 0) {
-            execl(p_actiond, "actiond", "--dir", moddir, "--now", (char *)NULL);
-        }
-        execl("/system/bin/sh", "sh", p_shell, "--now", (char *)NULL);
-        execlp("sh", "sh", p_shell, "--now", (char *)NULL);
+        /* 交给 actiond 的 --now（抓日志 + fatal 判定 + 音量键）。
+           argv[0] 仍写 bin/actiond：进程 cmdline 与旧版一致，排查时看得懂 */
+        char *argv[] = {p_actiond, "--dir", moddir, "--now", NULL};
+        execv(p_hm, argv);
         _exit(127);
     }
     action_pid = p;
@@ -338,7 +336,7 @@ static void dump_crash_log(void) {
     pid_t p = fork();
     if (p != 0) return; /* fork 失败也照常走，别为了日志把守护拖停 */
     char *argv[] = {p_logd, "--dir", moddir, "--dump", NULL};
-    execv(p_logd, argv);
+    execv(p_hm, argv);
     _exit(127);
 }
 
@@ -419,8 +417,9 @@ static void guard_main(void) {
         pid_t c = fork();
         if (c == 0) {
             setsid();
-            /* 走 bin/watchd 外壳：它会把路径交给 hm 再分发回 watchd */
-            execl(p_self, p_self, "--dir", moddir, (char *)NULL);
+            /* argv[0] 仍写 bin/watchd：自重启后 cmdline 不变，
+               find_by_cmdline("bin/watchd") 才能继续找到它 */
+            execl(p_hm, p_self, "--dir", moddir, (char *)NULL);
             _exit(127);
         }
         /* 等它把 pid 写出来，最多 4 秒 */
@@ -540,10 +539,10 @@ static void resolve_dirs(const char *opt, const char *argv0) {
     join(p_limit, sizeof p_limit, workdir, "watch.limit");
     join(p_stop, sizeof p_stop, workdir, "watch.stop");
     join(p_selfmark, sizeof p_selfmark, cfgdir, ".self_restart");
-    join(p_shell, sizeof p_shell, moddir, "action-shell.sh");
-    join(p_self, sizeof p_self, moddir, "bin/watchd");   /* 自重启走外壳，不要直连 hm */
+    join(p_self, sizeof p_self, moddir, "bin/watchd");   /* 只作 argv[0]，不是真实文件 */
     join(p_actiond, sizeof p_actiond, moddir, "bin/actiond");
     join(p_logd, sizeof p_logd, moddir, "bin/logd");
+    join(p_hm, sizeof p_hm, moddir, "bin/hm");
 }
 
 /* 取 key= 后面的值：去首尾空白和成对引号。settings.conf 里字符串是带引号的 */

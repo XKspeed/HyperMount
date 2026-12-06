@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -21,6 +20,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xkspeed.HyperMount.i18n.t
+import com.xkspeed.HyperMount.ui.util.g2Shape
 
 /** 官方仓库地址：整个提示里只有这一处需要跳转 */
 private const val REPO_URL = "https://github.com/XKspeed/HyperMount"
@@ -52,7 +52,7 @@ fun UnofficialBanner(modifier: Modifier = Modifier) {
         modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(g2Shape(18.dp))
             .background(Color(0xFFD93025))
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {

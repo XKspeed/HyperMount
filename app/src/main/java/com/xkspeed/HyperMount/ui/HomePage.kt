@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
@@ -104,15 +103,16 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.More
-import top.yukonga.miuix.kmp.icon.extended.Ok
-import top.yukonga.miuix.kmp.icon.extended.Settings
-import top.yukonga.miuix.kmp.icon.extended.Update
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.window.WindowDialog
 import com.xkspeed.HyperMount.ui.component.mountOverScrollVertical
+import com.xkspeed.HyperMount.ui.util.g2Capsule
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.icon.symbol.Update
+import com.xkspeed.HyperMount.ui.util.symbolPainter
 
 /** 有新版本时的绿色胶囊 与主页那颗同色 */
 private val UpdateGreen = Color(0xFF2E7D32)
@@ -240,14 +240,14 @@ fun HomePage(
                 Row(
                     modifier = Modifier
                         .padding(start = 8.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(g2Capsule())
                         .background(UpdateGreen)
                         .clickable(onClick = onOpenAbout)
                         .padding(horizontal = 9.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = MiuixIcons.Update,
+                        painter = symbolPainter(MiuixIcons.Symbol.Update),
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(12.dp),
@@ -713,7 +713,7 @@ private fun SystemUiKillPill(
                         .blur(iconBlur.value.dp, BlurredEdgeTreatment.Unbounded),
                 )
                 Icon(
-                    imageVector = MiuixIcons.Ok,
+                    painter = symbolPainter(MiuixIcons.Symbol.Ok),
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier
@@ -731,7 +731,7 @@ private fun SystemUiKillPill(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = MiuixIcons.Settings,
+                    painter = symbolPainter(MiuixIcons.Symbol.Settings),
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier.size(PILL_ICON),

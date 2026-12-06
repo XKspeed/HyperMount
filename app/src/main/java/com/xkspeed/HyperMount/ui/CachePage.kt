@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,7 +73,10 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
+import com.xkspeed.HyperMount.ui.util.g2Shape
+import com.xkspeed.HyperMount.ui.util.g2Capsule
 
 private const val MB = 1024L * 1024L
 
@@ -238,7 +240,7 @@ fun CachePage(onBack: () -> Unit) {
                             .fillMaxWidth()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Transparent, MiuixTheme.colorScheme.surface)
+                                    listOf(Color.Transparent, pageBackgroundColor())
                                 )
                             )
                             .padding(top = 20.dp)
@@ -279,7 +281,7 @@ fun CachePage(onBack: () -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(g2Shape(3.dp))
                         .background(MiuixTheme.colorScheme.secondaryVariant)
                 ) {
                     if (ratio > 0f) {
@@ -389,7 +391,7 @@ fun CachePage(onBack: () -> Unit) {
                                 .align(Alignment.CenterStart)
                                 .graphicsLayer { translationX = bubbleX - size.width / 2f }
                                 .alpha(bubbleAlpha)
-                                .clip(RoundedCornerShape(50))
+                                .clip(g2Capsule())
                                 .background(bubbleBg)
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                         ) {
