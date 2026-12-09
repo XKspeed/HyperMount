@@ -116,6 +116,9 @@ object Logcat {
         return if (dir.isBlank()) "" else "$dir/sui_test.log"
     }
 
+    /** 动态窗口已延长的秒数：脚本写在 runLog 同目录的 .ext 文件里 */
+    private fun extFile(): String = runLog() + ".ext"
+
     const val DEFAULT_PKG = "com.android.systemui"
 
     /** 待测包是它时 额外盯界面的崩溃次数 / 日志疯长 / 堆栈占比 */
@@ -123,14 +126,15 @@ object Logcat {
     const val DEFAULT_SECONDS = 30
     const val MIN_SECONDS = 5
     const val MAX_SECONDS = 60
+    /** 崩溃一次把抓取窗口延长这么多秒，总长不超过 [CAP_SECONDS] */
+    const val EXTEND_PER_CRASH = 10
+    const val CAP_SECONDS = 120
 
     /** 待测 apk 的缓存副本目录（装完不删 下次同内容直接复用） */
     const val STAGE_DIR = "stage"
 
-    /** 按日志大小判定的阈值（KB）：1 到 10 之间调 */
-    const val DEFAULT_SIZE_KB = 5
-    const val MIN_SIZE_KB = 1
-    const val MAX_SIZE_KB = 10
+    /** 按日志大小判定的阈值（KB）：固定 10，不再做成可调项 */
+    const val DEFAULT_SIZE_KB = 10
 
     /** 流水超过这么久没更新就认定脚本已经死了（抓取阶段最长静默 60 秒） */
     private const val RUN_IDLE_MS = 150_000L
@@ -147,6 +151,7 @@ object Logcat {
         # $9 1=plugin 增强判定（崩溃次数/日志疯长/堆栈占比）
         # $10 plugin 模式下累计崩溃几次触发（SystemUI fatal 行数）
         # $11 组件救砖 apk 路径 空 = 回滚到系统预装版
+        # $12 抓取总时长上限（秒） $13 每崩溃一次延长（秒）
         OUT="@1"
         RUN="@2"
         PIDF="@3"
@@ -163,9 +168,13 @@ object Logcat {
         case "@THRESHOLD" in ''|*[!0-9]*) THRESHOLD=0 ;; esac
         PLUGIN="@9"
         case "@PLUGIN" in 1) PLUGIN=1 ;; *) PLUGIN=0 ;; esac
-        FATAL_TH="@10"
+        # 位置参数超过 9 必须写 @{n}：裸 @10 会被 mksh 当成 @{1}0（日志路径+0），
+        # RAPK 就指向不存在的文件、永远回滚到预装组件
+        FATAL_TH="@{10}"
         case "@FATAL_TH" in ''|*[!0-9]*|0) FATAL_TH=3 ;; esac
-        RAPK="@11"
+        RAPK="@{11}"
+        CAP_SECONDS="@{12}"
+        EXTEND_STEP="@{13}"
         FLOOD_BYTES=2097152
         if [ -n "@PKG" ]; then NAME="@PKG"; else NAME="全部进程"; fi
         GUARD=300
@@ -359,15 +368,70 @@ object Logcat {
             return 0
         }
 
+        # 崩溃事件数：Java FATAL / native signal / watchdog / ANR 各算一次
+        crash_events() {
+            [ -f "@LOG_FILE" ] || { echo 0; return; }
+            _a=@(grep -c "FATAL EXCEPTION:" "@LOG_FILE" 2>/dev/null || echo 0)
+            _b=@(grep -cE "Fatal signal|FATAL SIGNAL" "@LOG_FILE" 2>/dev/null || echo 0)
+            _c=@(grep -cE "WATCHDOG KILLING|ANR in com.android.systemui" "@LOG_FILE" 2>/dev/null || echo 0)
+            case "@_a" in ''|*[!0-9]*) _a=0 ;; esac
+            case "@_b" in ''|*[!0-9]*) _b=0 ;; esac
+            case "@_c" in ''|*[!0-9]*) _c=0 ;; esac
+            echo @((_a + _b + _c))
+        }
+
+        # 当前期望结束时间戳：初始 DUR 秒，每崩溃 +EXTEND_STEP 秒，最多 CAP_SECONDS 秒
+        # 延长量写在共享文件里，主流程和监控进程都读它
+        target_end() {
+            _te=@(cat "@EXT_FILE" 2>/dev/null || echo 0)
+            case "@_te" in ''|*[!0-9]*) _te=0 ;; esac
+            _tt=@((DUR + _te))
+            [ "@_tt" -gt "@CAP_SECONDS" ] && _tt="@CAP_SECONDS"
+            echo @((START_TS + _tt))
+        }
+
+        # 抓取窗口延长 @1 秒（封顶 CAP_SECONDS），写回共享文件给主流程读
+        extend_window() {
+            _add=@1
+            _ee=@(cat "@EXT_FILE" 2>/dev/null || echo 0)
+            case "@_ee" in ''|*[!0-9]*) _ee=0 ;; esac
+            _tot=@((DUR + _ee + _add))
+            if [ "@_tot" -gt "@CAP_SECONDS" ]; then
+                _add=@((CAP_SECONDS - DUR - _ee))
+                [ "@_add" -lt 0 ] && _add=0
+            fi
+            [ "@_add" -gt 0 ] || return 0
+            echo @((_ee + _add)) > "@EXT_FILE"
+            log "崩溃后延长 @_add 秒 本轮共抓 @((DUR + _ee + _add)) 秒 上限 @CAP_SECONDS 秒"
+        }
+
+        # 命中的统一恢复动作：回滚或装回救砖包，结果落盘
+        do_recover() {
+            if [ -n "@RAPK" ] && [ -f "@RAPK" ]; then
+                log "检测到 @1 开始装回救砖组件"
+            else
+                log "检测到 @1 开始回滚"
+            fi
+            recover
+            RR=@?
+            case "@RR" in
+                0) [ "@RECOVERED" = "rescue" ] && RESULT=rescued || RESULT=rolled_back ;;
+                1) RESULT=rollback_failed ;;
+                2) RESULT=crash ;;
+            esac
+            echo "@RESULT" > "@RESULT_FILE"
+            log "回滚流程结束 日志继续抓到时间用完"
+        }
+
         watch_crash() {
             log "崩溃监控已启动 目标: @NAME 大小阈值: @THRESHOLD 字节"
-            [ "@PLUGIN" = "1" ] && log "plugin 增强判定已开 崩溃 @FATAL_TH 次 / 日志疯长 / 堆栈占比"
-            END=@(( @(date +%s) + DUR ))
             LAST_CNT_SIZE=-1
             LAST_SIZE=-1
             FLOOD=0
             STACK_TICK=0
-            while [ @(date +%s) -lt "@END" ]; do
+            LAST_EVENTS=@(crash_events)
+            FIRSTRC=0
+            while [ @(date +%s) -lt @(target_end) ]; do
                 HIT=""
                 _now=@(stat -c%s "@LOG_FILE" 2>/dev/null || echo 0)
                 if crash_hit; then
@@ -396,21 +460,19 @@ object Logcat {
                     fi
                 fi
                 if [ -n "@HIT" ]; then
-                    if [ -n "@RAPK" ] && [ -f "@RAPK" ]; then
-                        log "检测到 @HIT 开始装回救砖组件"
-                    else
-                        log "检测到 @HIT 开始回滚"
+                    # 崩溃行持久留在日志里，crash_hit 每轮都会命中；
+                    # 只有「崩溃事件数」比上轮变多，才是真的又崩了一次。
+                    # FIRSTRC 保证第一次命中一定处理一次（兜住拿不到崩溃行的机型）。
+                    _ev=@(crash_events)
+                    _new=@((_ev - LAST_EVENTS))
+                    if [ "@_new" -gt 0 ] || [ "@FIRSTRC" = "0" ]; then
+                        [ "@_new" -lt 1 ] && _new=1
+                        extend_window @((_new * EXTEND_STEP))
+                        LAST_EVENTS="@_ev"
+                        FIRSTRC=1
+                        do_recover "@HIT"
                     fi
-                    recover
-                    RR=@?
-                    case "@RR" in
-                        0) [ "@RECOVERED" = "rescue" ] && RESULT=rescued || RESULT=rolled_back ;;
-                        1) RESULT=rollback_failed ;;
-                        2) RESULT=crash ;;
-                    esac
-                    echo "@RESULT" > "@RESULT_FILE"
-                    log "回滚流程结束 日志继续抓到时间用完"
-                    return 0
+                    # 不退出监控：恢复后若再次崩 还会再延长 直到时间到期或封顶
                 fi
                 sleep 1
             done
@@ -430,6 +492,11 @@ object Logcat {
         fi
 
         echo no_crash > "@RESULT_FILE"
+        # 动态窗口：起始时间、延长量、上限都落在一个文件里，主流程和监控共用
+        START_TS=@(date +%s)
+        EXT_FILE="@RUN.ext"
+        echo 0 > "@EXT_FILE"
+        log "抓取窗口 初始 @DUR 秒 每崩溃 +@EXTEND_STEP 秒 上限 @CAP_SECONDS 秒"
         # 装包前先清一次 crash 缓冲：上一轮留下的旧崩溃不能算进这次的结果
         logcat -c -b crash 2>/dev/null
 
@@ -457,7 +524,7 @@ object Logcat {
         # events 缓冲全是 system_server 的装包事件 跟崩溃无关 之前那些安装日志就是从这来的
         logcat -b crash -v threadtime -f "@OUT" &
         LPID=@!
-        log "logcat PID: @LPID 开始抓 @DUR 秒"
+        log "logcat PID: @LPID 开始抓 初始 @DUR 秒（崩溃自动延长）"
 
         trap 'kill @LPID 2>/dev/null; [ -n "@MON" ] && kill @MON 2>/dev/null; [ "@(cat "@PIDF" 2>/dev/null)" = "@@" ] && rm -f "@PIDF"; exit 0' TERM INT
 
@@ -469,7 +536,10 @@ object Logcat {
             log "没有开启自动回滚 跳过崩溃监控"
         fi
 
-        sleep "@DUR"
+        # 动态倒计时：崩溃时监控会往 EXT_FILE 加秒数，这里跟着 target_end 走
+        while [ @(date +%s) -lt @(target_end) ]; do
+            sleep 1
+        done
 
         kill "@LPID" 2>/dev/null
         if [ -n "@MON" ]; then kill "@MON" 2>/dev/null; fi
@@ -532,6 +602,8 @@ object Logcat {
      * @param dir 设置里的日志目录 抓到的 crash 日志写这里
      * @param pluginMode 待测包是 miui.systemui.plugin：额外开崩溃次数 / 日志疯长 / 堆栈占比三路判定
      * @param fatalThreshold plugin 模式下界面累计崩几次触发回滚
+     * @param extendPerCrash 每崩溃一次延长的秒数
+     * @param capSeconds 抓取窗口总长上限
      */
     suspend fun start(
         pkg: String,
@@ -543,6 +615,8 @@ object Logcat {
         pluginMode: Boolean,
         fatalThreshold: Int,
         dir: String,
+        extendPerCrash: Int = EXTEND_PER_CRASH,
+        capSeconds: Int = CAP_SECONDS,
     ): StartResult = withContext(Dispatchers.IO) {
         // 和 stop 串行：手动停止还没收完尾就点开始 会互相踩 PID 文件
         lifecycle.withLock {
@@ -588,7 +662,7 @@ object Logcat {
                 append("${sizeLimitKb * 1024} ")
                 append("${if (pluginMode) 1 else 0} ")
                 append("${fatalThreshold.coerceAtLeast(1)} ")
-                append("${Root.q(rescueApk)} ")
+                append("${Root.q(rescueApk)} $extendPerCrash $capSeconds ")
                 append(">/dev/null 2>&1 &); ")
                 append("else ")
                 append("(nohup sh $SCRIPT ${Root.q(file)} ${Root.q(RUN_LOG)} $PID_FILE ")
@@ -597,7 +671,7 @@ object Logcat {
                 append("${sizeLimitKb * 1024} ")
                 append("${if (pluginMode) 1 else 0} ")
                 append("${fatalThreshold.coerceAtLeast(1)} ")
-                append("${Root.q(rescueApk)} ")
+                append("${Root.q(rescueApk)} $extendPerCrash $capSeconds ")
                 append(">/dev/null 2>&1 &); ")
                 append("fi; ")
                 // 等脚本把 pid 写出来再读：解码 + chmod + 起 sh 在系统忙时要好几秒，
@@ -806,8 +880,8 @@ object Logcat {
         out.trim().ifBlank { null }
     }
 
-    /** 一次拿齐运行状态 / 抓到的日志大小 / 运行日志尾部 少跑两趟 su */
-    data class Poll(val running: Boolean, val size: Long, val text: String)
+    /** 一次拿齐运行状态 / 抓到的日志大小 / 已延长秒数 / 运行日志尾部 少跑两趟 su */
+    data class Poll(val running: Boolean, val size: Long, val extended: Int, val text: String)
 
     /** 已经抄进应用日志的字节数：只抄脚本自己的流水，抓到的 logcat 不重复抄 */
     private var runSynced = 0L
@@ -848,7 +922,7 @@ object Logcat {
     const val MAX_TAIL_LINES = 5000
 
     suspend fun poll(file: String, lines: Int = 300): Poll = withContext(Dispatchers.IO) {
-        if (file.isBlank()) return@withContext Poll(false, 0L, "")
+        if (file.isBlank()) return@withContext Poll(false, 0L, 0, "")
         // 这两个文件都在 App 私有目录：脚本以 root 身份写，App 自己直接读，
         // 不再每条轮询都进 libsu 队列（否则业务命令一多，日志块就停更）
         val pid = java.io.File(pidFile())
@@ -863,9 +937,13 @@ object Logcat {
         val now = System.currentTimeMillis()
         val age = if (log.exists()) now - log.lastModified() else 0L
         val alive = age < RUN_IDLE_MS && (pid.exists() || age < RUN_GRACE_MS)
+        val ext = java.io.File(extFile()).let {
+            if (it.exists()) it.readText().trim().toIntOrNull() ?: 0 else 0
+        }.coerceAtLeast(0)
         val p = Poll(
             running = !hasResult && alive,
             size = java.io.File(file).let { if (it.exists()) it.length() else 0L },
+            extended = ext,
             // 万一 logcat 的 stderr 漏进流水 也在这里挡掉 界面上只留步骤输出
             text = text.lineSequence()
                 .filterNot { CAPTURED_LINE.containsMatchIn(it.trimStart()) }
@@ -983,8 +1061,7 @@ object LogConfig {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         seconds = p.getInt("seconds", Logcat.DEFAULT_SECONDS)
             .coerceIn(Logcat.MIN_SECONDS, Logcat.MAX_SECONDS)
-        sizeLimitKb = p.getInt("size_kb", Logcat.DEFAULT_SIZE_KB)
-            .coerceIn(Logcat.MIN_SIZE_KB, Logcat.MAX_SIZE_KB)
+        sizeLimitKb = Logcat.DEFAULT_SIZE_KB
         // 旧的 auto_replace 键不再读：开关已移除，始终开启
         rescuePath = p.getString("rescue_path", "").orEmpty()
         rescueSize = p.getLong("rescue_size", 0L)

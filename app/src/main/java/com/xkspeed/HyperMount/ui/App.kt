@@ -83,6 +83,7 @@ import com.xkspeed.HyperMount.ui.component.glass.bottomBarTopOffset
 import com.xkspeed.HyperMount.ui.components.BottomActionBarGap
 import com.xkspeed.HyperMount.ui.components.BottomActionCardHeight
 import com.xkspeed.HyperMount.ui.component.glass.trackBottomBarTop
+import com.xkspeed.HyperMount.ui.component.LocalGlassBackdrop
 import com.xkspeed.HyperMount.ui.util.LocalIsWideScreen
 import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
@@ -181,35 +182,24 @@ fun App() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // 首次启动先走引导：欢迎 / 权限 / 协议 / 基础设置 / 音量键 / 完毕
-    // 校验收在这里做 装完模块第一次打开就能确认按键读得到
+    // 首次启动先走引导：欢迎 / 权限 / 协议 / 基础设置 / 完毕
+    // 音量校验、模块校验都收进系统界面页的锁定态，引导里不再有这两步，
+    // 也不再因系统版本变化自动拉起引导重验。
     // 引导页自己带版本号（ONBOARD_VERSION）：内容改了就把版本 +1 老用户重开也会进来
     val onboardFresh = UiConfigState.onboardVersion != ONBOARD_VERSION
     var onboarded by remember {
         mutableStateOf(UiConfigState.onboarded && !onboardFresh)
     }
-    // 系统版本变了（升级/刷机）：旧校验里的 /dev/input/eventN 不一定还在
-    // 启动就直接把校验面板拉起来 同时把模块侧的 VOLUME_CHECK_ASSESS 归零
-    // 引导版本变了就先完整走一遍 别从音量页半路开始
-    var volumeStale by remember {
-        mutableStateOf(
-            UiConfigState.onboarded && !onboardFresh && UiConfigState.needsVolumeRecheck()
-        )
-    }
     // 调试页的「进入 OOBE」：只影响本轮显示 不改 onboarded 标记
     var showOnboarding by remember { mutableStateOf(false) }
-    if (!onboarded || volumeStale || showOnboarding) {
+    if (!onboarded || showOnboarding) {
         OobePage(
-            startAtVolume = volumeStale,
-            forceVolume = volumeStale,
             onCancel = if (showOnboarding) ({ showOnboarding = false }) else null,
             onDone = {
                 UiConfigState.onboarded = true
                 UiConfigState.onboardVersion = ONBOARD_VERSION
                 UiConfigState.save(context)
                 onboarded = true
-                // 跳过也算本次已提醒过 下次启动版本仍不一致会再拉起
-                volumeStale = false
                 showOnboarding = false
             },
         )
@@ -236,6 +226,9 @@ fun App() {
         MainActivity.openLogs.collect { push(Route.AppLogs) }
     }
     var state by remember { mutableStateOf(ModuleState()) }
+    // 模块状态是否已从后台读回。界面页据此判定锁定/放行：
+    // 读回前显示正常页但不弹锁（不闪），读回后按结果弹锁或放行操作。
+    var stateLoaded by remember { mutableStateOf(false) }
     // 乐观更新：改配置时界面先走一步，写盘在后台跑
     // 1 秒后回读 settings.conf，实际值对不上就把界面拉回去
     var pendingConf by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -656,6 +649,7 @@ fun App() {
 
     suspend fun refresh() {
         state = Module.readState()
+        stateLoaded = true
     }
 
     /**
@@ -698,6 +692,9 @@ fun App() {
     LaunchedEffect(Unit) {
         rootOk = Root.available()
         if (rootOk == true) runCatching { refresh() }
+        // 校验流程结束：有 root 的读回了模块状态，没 root / 读失败保持空状态。
+        // 界面页据此从「校验中」切到「通过 / 失败」，避免读回前闪一下锁定。
+        stateLoaded = true
     }
 
     // 后台改过配置（MCP 换待测包）：重新读一次 界面上的待测界面跟着变
@@ -965,6 +962,7 @@ fun App() {
         entry<Route.Main> {
             MainScaffold(
                 state = uiState,
+                stateLoaded = stateLoaded,
                 rootOk = rootOk,
                 busy = busy,
                 jumpTab = jumpTab,
@@ -1460,6 +1458,7 @@ fun App() {
 @Composable
 private fun MainScaffold(
     state: ModuleState,
+    stateLoaded: Boolean,
     rootOk: Boolean?,
     busy: Boolean,
     jumpTab: Int,
@@ -1555,8 +1554,9 @@ private fun MainScaffold(
     // 底栏采样源：kyant backdrop 采样整个页面内容（含滚动中的列表）
     val surfaceColor = pageBackgroundColor()
     val backdrop = kyantRememberLayerBackdrop()
-    // 标准底栏走 miuix 的 textureBlur（材质与 miuix-example 一致），需要它自己的一份采样层：
-    // 只在标准底栏模式下挂到内容层，液态玻璃模式不录制 不会白花这份开销
+    // miuix 采样层：标准底栏的 textureBlur 和根层弹层的官方 glass 材质共用这一份。
+    // 弹层玻璃要采到页面背景，所以两种底栏模式下都要挂到内容层（液态模式原先省掉的
+    // 那份开销，现在是弹层材质的必要代价）
     val standardBarBackdrop = rememberBlurBackdrop()
     // 根层弹层在 App 最外层，这里把页面这份 backdrop 登记过去给它采样
     androidx.compose.runtime.SideEffect {
@@ -1567,7 +1567,10 @@ private fun MainScaffold(
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { com.xkspeed.HyperMount.ui.component.OverlayHost.backdrop = null }
     }
-    CompositionLocalProvider(LocalIsWideScreen provides shouldShowSplitPane()) {
+    CompositionLocalProvider(
+        LocalIsWideScreen provides shouldShowSplitPane(),
+        LocalGlassBackdrop provides standardBarBackdrop,
+    ) {
         // 底栏是浮在内容上的（内容延伸到它后面 玻璃采样才有东西）
         // 所以不走 Scaffold 的 bottomBar —— 那会把内容顶开 玻璃后面就是空背景
         // 两种底栏高度不同：标准条 64dp 贴底 液态玻璃悬浮条再加 6dp 呼吸，
@@ -1586,11 +1589,8 @@ private fun MainScaffold(
                     .fillMaxSize()
                     .kyantLayerBackdrop(backdrop)
                     .then(
-                        if (!UiConfigState.iosBottomBar && standardBarBackdrop != null) {
-                            Modifier.layerBackdrop(standardBarBackdrop)
-                        } else {
-                            Modifier
-                        },
+                        if (standardBarBackdrop != null) Modifier.layerBackdrop(standardBarBackdrop)
+                        else Modifier,
                     ),
             ) {
                 // 只认底栏切页：左右滑动会把「主页」误带到设置/界面
@@ -1606,6 +1606,7 @@ private fun MainScaffold(
                         0 -> HomePage(
                             padding = pagePadding,
                             state = state,
+                            stateLoaded = stateLoaded,
                             rootOk = rootOk,
                             busy = busy,
                             moduleLatest = moduleLatest,

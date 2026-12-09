@@ -51,10 +51,8 @@ import com.xkspeed.HyperMount.core.Snapshot
 import com.xkspeed.HyperMount.core.Snapshots
 import com.xkspeed.HyperMount.i18n.t
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.xkspeed.HyperMount.ui.component.GlassSheet
 import com.xkspeed.HyperMount.ui.component.GlassSheetHeader
-import com.xkspeed.HyperMount.ui.component.SHEET_HEADER_HEIGHT
-import com.xkspeed.HyperMount.ui.component.SHEET_HEADER_LIFT
-import com.xkspeed.HyperMount.ui.component.SteppedBottomSheet
 import com.xkspeed.HyperMount.ui.component.rememberSheetBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -101,7 +99,7 @@ private enum class SnapshotSheetView { List, Detail, Rename, Delete, BatchRename
  * 快照面板
  *
  * 不单开页面：界面页 / 组件页点「快照」直接从底部升起，记一份、挑一份设成救砖。
- * 列表走 [SteppedBottomSheet]（30/50/80 三档），这个面板**常驻不关**；点进单条后
+ * 列表走 [GlassSheet]（官方玻璃面板，常驻不关）；点进单条后
  * 在它上面再盖一个 [WindowDialog]（maxWidth 560dp）做详情 / 重命名 / 删除 —— 底下的
  * 列表还在，关掉对话框就回到原来的档位，不会连面板一起消失。
  *
@@ -316,22 +314,17 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
     }
 
     // 底下的列表面板：常驻不关，弹对话框时它还在
-    SteppedBottomSheet(
+    GlassSheet(
         show = show,
         onDismissRequest = onDismiss,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 18.dp),
-        headerHeight = SHEET_HEADER_HEIGHT,
-        headerLift = SHEET_HEADER_LIFT,
-        hideHandle = true,
-        // 搜索态别抢输入框的选词手势
-        headerDragEnabled = !searching,
         scrollResetKey = view,
         bottomBar = multiBar.takeIf { multiSelect && view == SnapshotSheetView.List },
-        header = { expanded ->
+        header = {
             GlassSheetHeader(
                 title = title,
                 backdrop = backdrop,
-                expanded = expanded,
+                expanded = true,
                 leadingIcon = symbolPainter(MiuixIcons.Symbol.Add),
                 leadingDescription = if (multiSelect) {
                     t("取消多选", "Exit selection")

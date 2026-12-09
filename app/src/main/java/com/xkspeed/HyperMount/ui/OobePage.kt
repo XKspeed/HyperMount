@@ -159,16 +159,15 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.xkspeed.HyperMount.ui.util.g2Shape
 import com.xkspeed.HyperMount.ui.util.g2Capsule
 
-/** 引导总步数：欢迎 / 权限 / 协议 / 基础设置 / 音量键 / 完成 */
-private const val ONBOARD_STEPS = 6
+/** 引导总步数：欢迎 / 权限 / 协议 / 基础设置 / 完成（音量校验、模块校验移到系统界面页） */
+private const val ONBOARD_STEPS = 5
 
 /** 权限页 / 协议页 / 基础设置页在步进里的下标（写数字太容易错位，统一放这里） */
 private const val STEP_WELCOME = 0
 private const val STEP_PERMISSION = 1
 private const val STEP_TERMS = 2
 private const val STEP_BASIC = 3
-private const val STEP_VOLUME = 4
-private const val STEP_DONE = 5
+private const val STEP_DONE = 4
 
 /**
  * 引导页版本
@@ -184,19 +183,14 @@ private const val STEP_DONE = 5
  * 6 = 照 HyperCeiler provision 的页序重做：权限设置 / 协议与声明 / 基础设置 / 音量键 / 完毕。
  * 7 = 权限页加「存储权限」引导：快照要直接读写下载目录。
  * 8 = 权限页加「获取应用列表」引导：HMA 类模块会藏起 MT 导致选文件失败。
+ * 9 = 去掉音量校验、模块校验两步：都收进系统界面页的锁定态处理。
  */
-const val ONBOARD_VERSION = 8
+const val ONBOARD_VERSION = 9
 
-/** 三步环境检查的结果 */
+/** 环境检查结果：引导只认 ROOT，模块与音量校验移到系统界面页的锁定态 */
 private data class EnvResult(
     val root: Boolean = false,
-    val moduleVersion: String = "",
-    val moduleAuthor: String = "",
-) {
-    /** 只认 XKspeed 的模块：别家挂载的没有这套 webctl.sh / check.sh 调不动 */
-    val moduleOk: Boolean
-        get() = moduleVersion.isNotBlank() && moduleAuthor.equals("XKspeed", ignoreCase = true)
-}
+)
 
 /** 欢迎页的纸底色：背景图淡出/没铺满时露出来的颜色，取自图的中心调 */
 private val WelcomePaper = Color(0xFFF3E9E7)
@@ -223,23 +217,19 @@ private val QuartOut = Easing { x -> 1f - (1f - x) * (1f - x) * (1f - x) * (1f -
  * 这里用 Compose 复刻同样的节奏与参数：logo 0.5→0.95→1 两段缓动、
  * 按钮延迟 1.2 秒才淡入、光斑 9 秒一个来回。
  *
- * 流程本身没动：环境检查、音量键校验、3 秒倒计时、返回拦截全部保留。
- * 过程中唯一落盘的是音量键校验结果（VOLUME_CHECK_ASSESS=1）；
+ * 音量键校验、模块校验都收进系统界面页的锁定态处理，引导里不再有这两步：
+ * 权限页只认 ROOT、不卡模块；完成页之前没有音量校验。3 秒倒计时、返回拦截照旧。
  * 引导完成状态（onboarded + ONBOARD_VERSION）只在最后一页点「完成」时由
  * [onDone] 统一下发，中途退出不会被记成走完。
  */
 @Composable
 fun OobePage(
     onDone: () -> Unit,
-    /** 直接从音量键这一步开始（系统版本变了要重验时用） */
-    startAtVolume: Boolean = false,
-    /** 强制校验：忽略已校验标记 作废模块侧结果后重按一遍 */
-    forceVolume: Boolean = false,
     /** 从调试页回看时给个退出口；首次启动传 null，第一页按返回不做事 */
     onCancel: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    var step by remember { mutableIntStateOf(if (startAtVolume) STEP_VOLUME else STEP_WELCOME) }
+    var step by remember { mutableIntStateOf(STEP_WELCOME) }
     var agreed by remember { mutableStateOf(false) }
 
     // 第 2 页强制停留 3 秒：进来从 3 倒数 归零前「同意并继续」不可点
@@ -259,38 +249,17 @@ fun OobePage(
     var env by remember { mutableStateOf(EnvResult()) }
     var envRetry by remember { mutableIntStateOf(0) }
 
-    // 音量键：之前校验过就只记一个标记，校验 UI/逻辑全交给 VolumeTest
-    var volAlready by remember { mutableStateOf(false) }
-
     // 进权限页就检查一遍 root / 模块：这一页要显示它们的实时状态
     LaunchedEffect(step, envRetry) {
         if (step != STEP_PERMISSION) return@LaunchedEffect
         envChecking = true
         val root = runCatching { Root.available() }.getOrDefault(false)
-        val st: ModuleState? = if (root) runCatching { Module.readState() }.getOrNull() else null
-        env = EnvResult(
-            root = root,
-            moduleVersion = st?.version.orEmpty(),
-            moduleAuthor = st?.moduleAuthor.orEmpty(),
-        )
-        // 之前校验过就记个标记，让音量页直接显示「校验通过」；版本变了强制重验时不认旧结果
-        volAlready = st?.volumeAssessed == true && !forceVolume
+        env = EnvResult(root = root)
         envChecking = false
     }
 
-    // 系统版本对不上：进音量页先把模块里的校验标记作废 否则救砖会拿旧设备号
-    // （校验本身由 VolumeTest 负责，这里只做作废）
-    LaunchedEffect(step, forceVolume) {
-        if (step != STEP_VOLUME || !forceVolume) return@LaunchedEffect
-        runCatching {
-            Module.setConf("VOLUME_CHECK_ASSESS", "0")
-            Module.setConf("VOL_UP_DEV", "")
-            Module.setConf("VOL_DOWN_DEV", "")
-        }
-    }
-
-    // 环境这两项缺一不可：没有 ROOT 或不是 XKspeed 的模块 后面所有操作都会失败
-    val envReady = env.root && env.moduleOk
+    // 只认 ROOT：模块和音量校验都收进系统界面页的锁定态处理，不再卡引导。
+    val envReady = env.root
 
     // ---- 权限页：通知 / 自启动 ----
     // 通知权限从 MainActivity 的开屏请求搬到这里：引导页里能看到状态、被拒了还能再点一次
@@ -594,12 +563,6 @@ fun OobePage(
                     },
                     onBack = ::goBack,
                 )
-                STEP_VOLUME -> VolumeTest(
-                    onBack = ::goBack,
-                    onPassed = { next() },
-                    onSkip = { next() },
-                    alreadyPassed = volAlready,
-                )
                 STEP_DONE -> DoneStep(
                     backdrop = backdrop,
                     nameBlend = nameBlend,
@@ -651,8 +614,7 @@ fun OobePage(
         // 其余页统一用原作后几页那种 50dp 胶囊贴底。
         // 圆形转场刚结束时先淡入，别跟着那一下硬切出来
         AnimatedVisibility(
-            // 音量页的底部卡片由 VolumeTest 自己画，这里不再叠「继续 / 跳过」胶囊
-            visible = step > STEP_WELCOME && step < STEP_DONE && step != STEP_VOLUME,
+            visible = step > STEP_WELCOME && step < STEP_DONE,
             enter = fadeIn(tween(220)),
             exit = fadeOut(tween(160)),
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -1689,8 +1651,8 @@ private fun openNotificationSettings(context: Context) {
  * 权限设置
  *
  * 照 HyperCeiler 的 provision_permission：一条一张卡，右侧只有通过时才出勾。
- * ceiler 卡的是网络，这里卡 ROOT 与模块 —— 缺这两样应用什么都干不了，
- * 通知与自启动只提示不拦。
+ * 这里只卡 ROOT —— 模块与音量校验都收进系统界面页的锁定态处理，不再在引导里拦；
+ * 通知、自启动、应用列表只提示不拦。
  */
 @Composable
 private fun PermissionStep(
@@ -1707,7 +1669,7 @@ private fun PermissionStep(
     onOpenAppList: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val ready = env.root && env.moduleOk
+    val ready = env.root
 
     StepScaffold(
         title = t("权限设置", "Permissions"),
@@ -1734,11 +1696,6 @@ private fun PermissionStep(
                 onClick = if (checking) null else onRetry,
             )
             PermissionRow(
-                title = t("救砖模块", "Rescue module"),
-                checked = env.moduleOk,
-                onClick = if (checking) null else onRetry,
-            )
-            PermissionRow(
                 title = t("自启动", "Autostart"),
                 checked = autostartOn,
                 onClick = onOpenAutostart,
@@ -1754,20 +1711,10 @@ private fun PermissionStep(
         if (!checking && !ready) {
             Spacer(Modifier.height(14.dp))
             Text(
-                when {
-                    !env.root -> t(
-                        "先在 ROOT 管理器里授权 再点上面重新检测",
-                        "Grant HyperMount in your ROOT manager, then tap above to re-check",
-                    )
-                    env.moduleVersion.isBlank() -> t(
-                        "先刷入模块 重启后再回来检测",
-                        "Flash the module, reboot, then come back",
-                    )
-                    else -> t(
-                        "当前模块不是 XKspeed 版 请换成官方发布的那份",
-                        "Not an XKspeed build — use the official release",
-                    )
-                },
+                t(
+                    "先在 ROOT 管理器里授权 再点上面重新检测",
+                    "Grant HyperMount in your ROOT manager, then tap above to re-check",
+                ),
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
                 color = MiuixTheme.colorScheme.error,

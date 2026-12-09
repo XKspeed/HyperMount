@@ -5,16 +5,17 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import com.xkspeed.HyperMount.core.McpService
 import com.xkspeed.HyperMount.core.SnapshotConfig
 import com.xkspeed.HyperMount.core.mcp.McpConfig
 import com.xkspeed.HyperMount.i18n.AppLang
 import com.xkspeed.HyperMount.ui.App
 import com.xkspeed.HyperMount.ui.UiConfigState
+import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeColorSpec
@@ -93,7 +94,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
             MiuixTheme(controller = controller) {
-                Box(Modifier.fillMaxSize()) {
+                // 透明 Scaffold 只提供 miuix 的弹层宿主（LocalDialogStates / MiuixPopupHost）：
+                // 官方 GlassBottomSheet 靠它渲染，缺了宿主面板加进列表后没人画，点了就没反应。
+                // containerColor 透明、不给内容加 insets padding，视觉和布局与原来的 Box 完全一致。
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                ) { _ ->
                     App()
                 }
             }

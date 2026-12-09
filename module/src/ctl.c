@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "i18n.h"
+#include "hm_keysel.h"
 #include <fcntl.h>
 #include <dirent.h>
 #include <errno.h>
@@ -594,45 +595,6 @@ static void dev_name(const char *ev, char *out, size_t cap) {
 }
 
 /*
- * 盯一组设备等某个按键。每个设备起一个 getevent，读到含 key 的行就算命中。
- * 超时秒数到点全杀。返回命中的设备列表（空格分隔），没命中返回空串。
- */
-/* 把 src 里空格分隔的设备路径并入 dst，去重。dst 容量 cap 要足够大。 */
-static void merge_devs(char *dst, size_t cap, const char *src) {
-    if (!src || !src[0]) return;
-    char copy[PATH_MAX * 2];
-    snprintf(copy, sizeof copy, "%s", src);
-    char *save = NULL;
-    for (char *t = strtok_r(copy, " ", &save); t; t = strtok_r(NULL, " ", &save)) {
-        /* 已存在就跳过 */
-        char cur[PATH_MAX * 2];
-        snprintf(cur, sizeof cur, "%s", dst);
-        char *s2 = NULL;
-        int dup = 0;
-        for (char *u = strtok_r(cur, " ", &s2); u; u = strtok_r(NULL, " ", &s2)) {
-            if (strcmp(u, t) == 0) { dup = 1; break; }
-        }
-        if (dup) continue;
-        if (dst[0]) strncat(dst, " ", cap - strlen(dst) - 1);
-        strncat(dst, t, cap - strlen(dst) - 1);
-    }
-}
-
-/* 一次把「上次存的设备 + 现扫的设备 + 全部 input 设备」合成一张去重清单。
- * 直读原始事件后按 keycode 过滤，多带几个设备无害；这样配置过期也不用
- * 先空等 10 秒再全量重来。 */
-static void build_probe_devs(char *out, size_t cap, int is_up) {
-    char up[PATH_MAX], down[PATH_MAX];
-    char sup[PATH_MAX], sdown[PATH_MAX], all[PATH_MAX];
-    out[0] = 0;
-    detect_keys(up, sizeof up, down, sizeof down);
-    scan_devices(sup, sizeof sup, sdown, sizeof sdown, all, sizeof all);
-    merge_devs(out, cap, is_up ? up : down);
-    merge_devs(out, cap, is_up ? sup : sdown);
-    merge_devs(out, cap, all);
-}
-
-/*
  * 盯一组 input 设备等某个键按下，命中立刻返回，不等满超时。
  *
  * 不走 getevent：它的 stdout 接到 pipe 时 libc 是全缓冲，按一次键那几十字节
@@ -646,86 +608,20 @@ static void build_probe_devs(char *out, size_t cap, int is_up) {
  */
 static int probe_key(const char *devs, int keycode, int sec,
                      char *hit, size_t hitcap) {
-    hit[0] = 0;
-    char list[PATH_MAX];
-    snprintf(list, sizeof list, "%s", devs);
-
-    char evs[32][64];
-    int np = 0;
-    char *save = NULL;
-    char *tok = strtok_r(list, " ", &save);
-    while (tok && np < 32) {
-        snprintf(evs[np], sizeof evs[np], "%s", tok);
-        np++;
-        tok = strtok_r(NULL, " ", &save);
-    }
-    if (!np) return 0;
-
-    int fds[32];
-    struct pollfd pfds[32];
-    for (int i = 0; i < np; i++) {
-        fds[i] = open(evs[i], O_RDONLY | O_NONBLOCK);
-        pfds[i].fd = fds[i];
-        pfds[i].events = POLLIN;
-        pfds[i].revents = 0;
-    }
-
-    unsigned char pending[32][sizeof(struct input_event)];
-    size_t pendingLen[32];
-    for (int i = 0; i < np; i++) pendingLen[i] = 0;
-    int found[32] = {0};
-
-    int ms = sec * 1000;
-    int aborted = 0;
-    while (ms > 0) {
-        int slice = ms > 100 ? 100 : ms;
-        int n = poll(pfds, np, slice);
-        ms -= slice;
-        /* 取消标记：即使没被 SIGTERM 杀掉，也能在 100ms 内自己退出去。
-         * 标记是"一次性"的，读到就删，避免残留影响下一轮探测。 */
-        if (p_check_cancel[0] && access(p_check_cancel, F_OK) == 0) {
-            unlink(p_check_cancel);
-            aborted = 1;
-            break;
-        }
-        if (n <= 0) continue;
-        int any = 0;
-        for (int i = 0; i < np; i++) {
-            if (fds[i] < 0 || !(pfds[i].revents & POLLIN)) { pfds[i].revents = 0; continue; }
-            pfds[i].revents = 0;
-            unsigned char buf[sizeof(struct input_event) * 64];
-            size_t have = pendingLen[i];
-            if (have) memcpy(buf, pending[i], have);
-            ssize_t r = read(fds[i], buf + have, sizeof buf - have);
-            if (r < 0) continue;                       /* EAGAIN */
-            if (r == 0) { close(fds[i]); fds[i] = -1; pfds[i].fd = -1; continue; }
-            have += (size_t)r;
-            const size_t esz = sizeof(struct input_event);
-            size_t full = have / esz;
-            for (size_t k = 0; k < full; k++) {
-                struct input_event ev;
-                memcpy(&ev, buf + k * esz, esz);
-                /* value: 1=按下 2=连按；只看按下这一下 */
-                if (ev.type == EV_KEY && ev.code == keycode && (ev.value == 1 || ev.value == 2)) {
-                    found[i] = 1;
-                    any = 1;
-                }
-            }
-            size_t rem = have - full * esz;
-            pendingLen[i] = rem;
-            if (rem) memcpy(pending[i], buf + full * esz, rem);
-        }
-        if (any) break;
-    }
-
-    for (int i = 0; i < np; i++) if (fds[i] >= 0) close(fds[i]);
-    if (aborted) return -1;
-    for (int i = 0; i < np; i++) {
-        if (!found[i]) continue;
-        if (hit[0]) strncat(hit, " ", hitcap - strlen(hit) - 1);
-        strncat(hit, evs[i], hitcap - strlen(hit) - 1);
-    }
-    return hit[0] ? 1 : 0;
+    /*
+     * 走 keysel 读键内核：EVIOCGBIT 实时扫所有支持音量键的 /dev/input 设备，
+     * select 多路监听，只认 value==1 的按下。不再信任 devs（配置里存的旧设备
+     * 路径在重启后会漂移）——devs 参数保留只是为了不动调用方。
+     *
+     * 返回约定和旧实现一致：1=命中(hit 写出设备)  0=超时  -1=取消。
+     */
+    (void)devs;  /* keysel 自行实时扫描，不再依赖传入的旧设备列表 */
+    int hitCode = 0;
+    int wantUp = (keycode == KEY_VOLUMEUP);
+    int wantDown = (keycode == KEY_VOLUMEDOWN);
+    int r = hm_key_wait(wantUp, wantDown, sec, p_check_cancel, &hitCode, hit, hitcap);
+    (void)hitCode;  /* 这里按 keycode 收窄，命中即是要的键 */
+    return r;
 }
 
 /* ---------------- AMS 崩溃上限 ---------------- */
@@ -1665,20 +1561,18 @@ static void check_bg_run(int is_up) {
     }
 
     int keycode = is_up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN;
-    char devs[PATH_MAX * 2];
-    build_probe_devs(devs, sizeof devs, is_up);
 
     char hit[PATH_MAX];
     hit[0] = 0;
-    int r = devs[0] ? probe_key(devs, keycode, 10, hit, sizeof hit) : 0;
+    /* keysel 内核实时扫所有音量键设备；不再先算旧设备列表判空——
+     * 旧位图漏掉音量-时那一步会直接不探，正是「只读到+」的成因之一 */
+    int r = probe_key(NULL, keycode, 10, hit, sizeof hit);
 
     char buf[PATH_MAX + 128];
     if (r > 0) {
         snprintf(buf, sizeof buf, "OK %s\n", hit);
     } else if (r < 0) {
         snprintf(buf, sizeof buf, "CANCELLED\n");
-    } else if (!devs[0]) {
-        snprintf(buf, sizeof buf, "%s", L("err_no_device"));
     } else {
         snprintf(buf, sizeof buf, L("err_vol_missing"), is_up ? "+" : "-");
     }
@@ -1694,6 +1588,10 @@ static void check_bg_run(int is_up) {
 }
 
 static int cmd_check(const char *sub, const char *a2, const char *a3) {
+    /* .work 是运行时目录，安装/热同步会跳过它；只有"开始测试"那条链建过它。
+     * 校验是独立入口，必须自己确保目录在，否则 probe 后台写 check.out/pid
+     * 时 fopen 静默失败，却照样打印 STARTED，App 轮询 result 永远拿到 WAIT。 */
+    mkdirs(workdir);
     if (!sub || strcmp(sub, "env") == 0) {
         print_env();
         return 0;
@@ -1764,12 +1662,9 @@ static int cmd_check(const char *sub, const char *a2, const char *a3) {
     if (strcmp(sub, "up") == 0 || strcmp(sub, "down") == 0) {
         int is_up = sub[0] == 'u';
         int keycode = is_up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN;
-        char devs[PATH_MAX * 2];
-        build_probe_devs(devs, sizeof devs, is_up);
-        if (!devs[0]) { printf("%s", L("err_no_device")); return 1; }
 
         char hit[PATH_MAX];
-        int r = probe_key(devs, keycode, 10, hit, sizeof hit);
+        int r = probe_key(NULL, keycode, 10, hit, sizeof hit);
         if (r > 0) {
             printf("OK %s\n", hit);
             return 0;
@@ -1832,24 +1727,18 @@ static int cmd_check(const char *sub, const char *a2, const char *a3) {
         if (saved[0] && strcmp(saved, android_ver) != 0)
             printf(L("warn_android_changed"), saved, android_ver);
 
-        char devs_up[PATH_MAX * 2], devs_down[PATH_MAX * 2];
-        build_probe_devs(devs_up, sizeof devs_up, 1);
-        build_probe_devs(devs_down, sizeof devs_down, 0);
+        /* keysel 内核实时扫设备，不再先算旧设备列表判空 */
         int fail = 0;
-        if (!devs_up[0]) { printf("%s", L("fail_no_vol_up")); fail = 1; }
-        if (!devs_down[0]) { printf("%s", L("fail_no_vol_down")); fail = 1; }
-
         char hit[PATH_MAX];
-        if (devs_up[0]) {
-            printf("%s", L("wait_vol_up"));
-            if (probe_key(devs_up, KEY_VOLUMEUP, 10, hit, sizeof hit) > 0) printf("%s", L("pass_vol_up"));
-            else { printf("%s", L("fail_vol_up")); fail = 1; }
-        }
-        if (devs_down[0]) {
-            printf("%s", L("wait_vol_down"));
-            if (probe_key(devs_down, KEY_VOLUMEDOWN, 10, hit, sizeof hit) > 0) printf("%s", L("pass_vol_down"));
-            else { printf("%s", L("fail_vol_down")); fail = 1; }
-        }
+
+        printf("%s", L("wait_vol_up"));
+        if (probe_key(NULL, KEY_VOLUMEUP, 10, hit, sizeof hit) > 0) printf("%s", L("pass_vol_up"));
+        else { printf("%s", L("fail_vol_up")); fail = 1; }
+
+        printf("%s", L("wait_vol_down"));
+        if (probe_key(NULL, KEY_VOLUMEDOWN, 10, hit, sizeof hit) > 0) printf("%s", L("pass_vol_down"));
+        else { printf("%s", L("fail_vol_down")); fail = 1; }
+
         if (fail) { printf("%s", L("result_verify_fail")); return 1; }
 
         char tm[64];

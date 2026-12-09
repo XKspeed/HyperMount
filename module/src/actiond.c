@@ -40,8 +40,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <linux/input.h>
 
 #include "i18n.h"
+#include "hm_keysel.h"
 
 #define VERSION "1.0"
 /* 主循环间隔：一次要 read 日志增量 + 读一遍 getevent 管道。
@@ -578,212 +580,6 @@ static void on_signal(int sig) {
     _exit(0);
 }
 
-/* ---------------- 音量键设备识别 ---------------- */
-
-/* hex 能力位里的第 bit 位：把空格分隔的 hex 串拼成一个大数，
- * 最低位在最右，等价于 sh 版 _hasbit_w 那一串字符移位 */
-static int has_bit(const char *map, int bit) {
-    char hex[512];
-    size_t n = 0;
-    for (const char *p = map; *p && n < sizeof hex - 1; p++) {
-        if (isxdigit((unsigned char)*p)) hex[n++] = *p;
-    }
-    hex[n] = 0;
-    if (n == 0) return 0;
-    long idx = (long)n - 1 - bit / 4;
-    if (idx < 0) return 0;
-    int v = isdigit((unsigned char)hex[idx]) ? hex[idx] - '0'
-                                             : (tolower((unsigned char)hex[idx]) - 'a' + 10);
-    return (v >> (bit % 4)) & 1;
-}
-
-static int add_dev(char *list, size_t n, const char *dev) {
-    if (!dev || !*dev) return 0;
-    char needle[PATH_MAX + 3];
-    snprintf(needle, sizeof needle, " %s ", dev);
-    char hay[2048];
-    snprintf(hay, sizeof hay, " %s ", list);
-    if (strstr(hay, needle)) return 0;
-    size_t cur = strlen(list);
-    if (cur && cur + strlen(dev) + 2 < n)
-        snprintf(list + cur, n - cur, " %s", dev);
-    else if (!cur)
-        snprintf(list, n, "%s", dev);
-    return 1;
-}
-
-static void parse_input_devs(char *up, size_t upn, char *down, size_t dn) {
-    up[0] = 0;
-    down[0] = 0;
-
-    /* 优先用 check.sh 实测写进配置的设备 */
-    if (cfg.vol_up[0] || cfg.vol_down[0]) {
-        snprintf(up, upn, "%s", cfg.vol_up);
-        snprintf(down, dn, "%s", cfg.vol_down);
-        return;
-    }
-
-    /* 方式1：内核 sysfs 能力位 */
-    DIR *d = opendir("/sys/class/input");
-    if (d) {
-        struct dirent *e;
-        while ((e = readdir(d)) != NULL) {
-            if (strncmp(e->d_name, "event", 5) != 0) continue;
-            char base[PATH_MAX + 32], kb[1024] = "";
-            char path[PATH_MAX];
-            join(path, sizeof path, "/sys/class/input", e->d_name);
-            int fd;
-            snprintf(base, sizeof base, "%s/device/capabilities/key", path);
-            fd = open(base, O_RDONLY);
-            if (fd < 0) {
-                snprintf(base, sizeof base, "%s/capabilities/key", path);
-                fd = open(base, O_RDONLY);
-            }
-            if (fd < 0) continue;
-            ssize_t r = read(fd, kb, sizeof kb - 1);
-            close(fd);
-            if (r <= 0) continue;
-            kb[r] = 0;
-            char dev[PATH_MAX];
-            snprintf(dev, sizeof dev, "/dev/input/%s", e->d_name);
-            if (has_bit(kb, 115)) add_dev(up, upn, dev);
-            if (has_bit(kb, 114)) add_dev(down, dn, dev);
-        }
-        closedir(d);
-    }
-    if (up[0] || down[0]) return;
-
-    /* 方式2：/proc/bus/input/devices */
-    char *devs = read_all("/proc/bus/input/devices", NULL);
-    if (devs) {
-        char handlers[2048] = "", keymap[2048] = "";
-        char *p = devs;
-        while (*p) {
-            char *nl = strchr(p, '\n');
-            size_t len = nl ? (size_t)(nl - p) : strlen(p);
-            char line[2048];
-            if (len >= sizeof line) len = sizeof line - 1;
-            memcpy(line, p, len);
-            line[len] = 0;
-            if (!strncmp(line, "I: ", 3)) {
-                /* 一个设备结束，结算上一段 */
-                if (keymap[0]) {
-                    char ev[PATH_MAX] = "";
-                    char *tok = strtok(handlers, " ");
-                    while (tok) {
-                        if (!strncmp(tok, "event", 5)) {
-                            snprintf(ev, sizeof ev, "/dev/input/%s", tok);
-                            break;
-                        }
-                        tok = strtok(NULL, " ");
-                    }
-                    if (ev[0]) {
-                        if (has_bit(keymap, 115)) add_dev(up, upn, ev);
-                        if (has_bit(keymap, 114)) add_dev(down, dn, ev);
-                    }
-                }
-                handlers[0] = 0;
-                keymap[0] = 0;
-            } else if (!strncmp(line, "H: Handlers=", 12)) {
-                snprintf(handlers, sizeof handlers, "%s", line + 12);
-            } else if (!strncmp(line, "B: KEY=", 7)) {
-                snprintf(keymap, sizeof keymap, "%s", line + 7);
-            }
-            if (!nl) break;
-            p = nl + 1;
-        }
-        if (keymap[0]) {
-            char ev[PATH_MAX] = "";
-            char *tok = strtok(handlers, " ");
-            while (tok) {
-                if (!strncmp(tok, "event", 5)) {
-                    snprintf(ev, sizeof ev, "/dev/input/%s", tok);
-                    break;
-                }
-                tok = strtok(NULL, " ");
-            }
-            if (ev[0]) {
-                if (has_bit(keymap, 115)) add_dev(up, upn, ev);
-                if (has_bit(keymap, 114)) add_dev(down, dn, ev);
-            }
-        }
-        free(devs);
-    }
-    if (up[0] || down[0]) return;
-
-    /* 方式3：getevent -pl */
-    int pfd[2];
-    if (pipe(pfd) == 0) {
-        pid_t c = fork();
-        if (c == 0) {
-            close(pfd[0]);
-            dup2(pfd[1], STDOUT_FILENO);
-            dup2(pfd[1], STDERR_FILENO);
-            if (pfd[1] > 2) close(pfd[1]);
-            execl("/system/bin/getevent", "getevent", "-pl", (char *)NULL);
-            execlp("getevent", "getevent", "-pl", (char *)NULL);
-            _exit(127);
-        }
-        close(pfd[1]);
-        char *buf = NULL;
-        size_t cap = 0, len = 0;
-        if (c > 0) {
-            char tmp[8192];
-            ssize_t n;
-            while ((n = read(pfd[0], tmp, sizeof tmp)) > 0) {
-                if (len + (size_t)n + 1 > cap) {
-                    cap = (cap ? cap * 2 : 16384);
-                    while (cap < len + (size_t)n + 1) cap *= 2;
-                    char *nb = realloc(buf, cap);
-                    if (!nb) { free(buf); buf = NULL; break; }
-                    buf = nb;
-                }
-                memcpy(buf + len, tmp, (size_t)n);
-                len += (size_t)n;
-            }
-            int st;
-            waitpid(c, &st, 0);
-        }
-        close(pfd[0]);
-        if (buf) {
-            buf[len] = 0;
-            char cur[PATH_MAX] = "";
-            int u = 0, v = 0;
-            char *p = buf;
-            while (*p) {
-                char *nl = strchr(p, '\n');
-                size_t l = nl ? (size_t)(nl - p) : strlen(p);
-                char line[2048];
-                if (l >= sizeof line) l = sizeof line - 1;
-                memcpy(line, p, l);
-                line[l] = 0;
-                if (!strncmp(line, "add device ", 11)) {
-                    if (cur[0]) {
-                        if (u) add_dev(up, upn, cur);
-                        if (v) add_dev(down, dn, cur);
-                    }
-                    const char *colon = strrchr(line, ':');
-                    snprintf(cur, sizeof cur, "%s", colon ? colon + 1 : line + 11);
-                    char *t = trim(cur);
-                    memmove(cur, t, strlen(t) + 1);
-                    u = v = 0;
-                } else if (strstr(line, "KEY_VOLUMEUP")) {
-                    u = 1;
-                } else if (strstr(line, "KEY_VOLUMEDOWN")) {
-                    v = 1;
-                }
-                if (!nl) break;
-                p = nl + 1;
-            }
-            if (cur[0]) {
-                if (u) add_dev(up, upn, cur);
-                if (v) add_dev(down, dn, cur);
-            }
-            free(buf);
-        }
-    }
-}
-
 /* ---------------- getevent 监听 ---------------- */
 
 /* 起一个 getevent，fd 存进全局表。flags: 1=盯音量上 2=盯音量下 */
@@ -852,6 +648,10 @@ static void ge_poll(int *up, int *down) {
                 break;
             }
             tmp[n] = 0;
+            /* 必须匹配值列 " DOWN"：getevent -l 的抬起事件也带键名，
+             * 只看键名会把抬起算成按下。和 keysel.c 的回退判定同一口径。 */
+            const char *down_col = strstr(tmp, " DOWN");
+            if (!down_col) continue;
             if ((ge_flags[i] & 1) && strstr(tmp, "KEY_VOLUMEUP")) *up = 1;
             if ((ge_flags[i] & 2) && strstr(tmp, "KEY_VOLUMEDOWN")) *down = 1;
         }
@@ -862,97 +662,27 @@ static void ge_poll(int *up, int *down) {
  * 用独立的进程表，不污染主监听的全局数组。 */
 static int verify_key(const char *name, const char *want, const char *devs,
                       const char *other) {
-    if (!*devs) return 0;
-    pid_t pids[8];
-    int fds[8];
-    int n = 0;
-    char list[1024];
-    snprintf(list, sizeof list, "%s", devs);
-    char *tok = strtok(list, " ");
-    while (tok && n < 8) {
-        int pfd[2];
-        if (pipe(pfd) != 0) break;
-        pid_t c = fork();
-        if (c == 0) {
-            close(pfd[0]);
-            dup2(pfd[1], STDOUT_FILENO);
-            dup2(pfd[1], STDERR_FILENO);
-            if (pfd[1] > 2) close(pfd[1]);
-            setsid();
-            execl("/system/bin/getevent", "getevent", "-l", tok, (char *)NULL);
-            execlp("getevent", "getevent", "-l", tok, (char *)NULL);
-            _exit(127);
-        }
-        close(pfd[1]);
-        if (c < 0) { close(pfd[0]); break; }
-        int fl = fcntl(pfd[0], F_GETFL, 0);
-        fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
-        pids[n] = c;
-        fds[n] = pfd[0];
-        n++;
-        tok = strtok(NULL, " ");
-    }
-    if (n == 0) return 0;
+    /*
+     * 走 keysel 内核：EVIOCGBIT 实时扫所有音量键设备 + select 多路 + 只认按下。
+     * 不再 fork 一堆 getevent 读管道文本，也不信 devs（配置里存的旧设备路径）。
+     * 签名保留，调用方和文案不变。
+     */
+    (void)devs;  /* keysel 自行实时扫描 */
+    int wantCode = (strcmp(want, "KEY_VOLUMEUP") == 0) ? KEY_VOLUMEUP : KEY_VOLUMEDOWN;
+    int otherCode = (wantCode == KEY_VOLUMEUP) ? KEY_VOLUMEDOWN : KEY_VOLUMEUP;
+    (void)other;  /* 按错提示改由 hitCode 判断，不再匹配字符串 */
 
-    static char sink[65536];
-    size_t slen = 0;
-    sink[0] = 0;
-    int found = 0, warned = 0, alive = n;
-    for (int round = 0; round < 100 && !found && alive > 0; round++) {
-        for (int i = 0; i < n; i++) {
-            if (fds[i] < 0) continue;
-            char tmp[4096];
-            for (;;) {
-                ssize_t r = read(fds[i], tmp, sizeof tmp - 1);
-                if (r < 0) break;
-                if (r == 0) {
-                    /* getevent 没了（没权限 / 打不开）：当场收尸，
-                     * 一个都不剩就别再空等十秒了，直接判「未检测到」 */
-                    close(fds[i]);
-                    fds[i] = -1;
-                    reap(pids[i]);
-                    alive--;
-                    break;
-                }
-                tmp[r] = 0;
-                if (slen + (size_t)r + 1 < sizeof sink) {
-                    memcpy(sink + slen, tmp, (size_t)r);
-                    slen += (size_t)r;
-                    sink[slen] = 0;
-                }
-                if (strstr(tmp, want)) found = 1;
-                if (!warned && other && strstr(tmp, other)) {
-                    warned = 1;
-                    out(L("vol_wrong_key"), name);
-                }
-            }
-        }
-        if (found) break;
-        usleep(100000);
-    }
-    for (int i = 0; i < n; i++) kill(pids[i], SIGTERM);
-    usleep(200000);
-    for (int i = 0; i < n; i++) {
-        kill(pids[i], SIGKILL);
-        reap(pids[i]);
-        if (fds[i] >= 0) close(fds[i]);
-    }
-
-    if (found) {
-        char *p = sink;
-        while (*p) {
-            char *nl = strchr(p, '\n');
-            size_t len = nl ? (size_t)(nl - p) : strlen(p);
-            char line[4096];
-            if (len >= sizeof line) len = sizeof line - 1;
-            memcpy(line, p, len);
-            line[len] = 0;
-            if (strstr(line, want)) out("    %s", line);
-            if (!nl) break;
-            p = nl + 1;
-        }
+    int sec = cfg.key_timeout > 0 ? (int)cfg.key_timeout : 10;
+    int hitCode = 0;
+    char hitDev[80] = "";
+    /* 两个键都收：谁先按返回谁，再判断是不是要的那个 */
+    int r = hm_key_wait(1, 1, sec, NULL, &hitCode, hitDev, sizeof hitDev);
+    if (r <= 0) return 0;
+    if (hitCode == wantCode) {
+        out("    %s %s", want, hitDev);
         return 1;
     }
+    if (hitCode == otherCode) out(L("vol_wrong_key"), name);
     return 0;
 }
 
@@ -1323,31 +1053,24 @@ int main(int argc, char **argv) {
         out(L("vol_first_run"));
         out("%s", cfg.line);
 
-        char up[1024], down[1024];
-        parse_input_devs(up, sizeof up, down, sizeof down);
-        out(L("vol_up_dev"), up[0] ? up : L("common_not_found"));
-        out(L("vol_down_dev"), down[0] ? down : L("common_not_found"));
+        char devs[1024];
+        hm_key_scan_devs(devs, sizeof devs);
+        out(L("vol_up_dev"), devs[0] ? devs : L("common_not_found"));
+        out(L("vol_down_dev"), devs[0] ? devs : L("common_not_found"));
         out("%s", cfg.line);
 
+        /* keysel 内核实时扫设备，不再按 up/down 列表判空跳过——
+         * 旧位图漏掉音量-时这里会直接跳过 down，正是「只读到+」的成因 */
         int fail = 0;
-        if (up[0]) {
-            out(L("vol_press_up"));
-            if (verify_key(L("key_vol_up_name"), "KEY_VOLUMEUP", up, "KEY_VOLUMEDOWN"))
-                out(L("vol_up_ok"));
-            else { out(L("vol_up_miss")); fail = 1; }
-        } else {
-            out(L("vol_up_nodev"));
-            fail = 1;
-        }
-        if (down[0]) {
-            out(L("vol_press_down"));
-            if (verify_key(L("key_vol_down_name"), "KEY_VOLUMEDOWN", down, "KEY_VOLUMEUP"))
-                out(L("vol_down_ok"));
-            else { out(L("vol_down_miss")); fail = 1; }
-        } else {
-            out(L("vol_down_nodev"));
-            fail = 1;
-        }
+        out(L("vol_press_up"));
+        if (verify_key(L("key_vol_up_name"), "KEY_VOLUMEUP", devs, "KEY_VOLUMEDOWN"))
+            out(L("vol_up_ok"));
+        else { out(L("vol_up_miss")); fail = 1; }
+
+        out(L("vol_press_down"));
+        if (verify_key(L("key_vol_down_name"), "KEY_VOLUMEDOWN", devs, "KEY_VOLUMEUP"))
+            out(L("vol_down_ok"));
+        else { out(L("vol_down_miss")); fail = 1; }
 
         if (fail) {
             out("%s", cfg.line);
@@ -1543,25 +1266,21 @@ int main(int argc, char **argv) {
         debug(L("dbg_watch_window"), i18n_num(cfg.key_timeout), i18n_num(cfg.threshold));
     }
 
-    char up[1024], down[1024];
-    parse_input_devs(up, sizeof up, down, sizeof down);
-    debug(L("dbg_vol_up_dev"), up[0] ? up : L("common_not_found"));
-    debug(L("dbg_vol_down_dev"), down[0] ? down : L("common_not_found"));
+    /* keysel 内核：EVIOCGBIT 实时扫所有音量键设备，不再信配置里存的旧路径。
+     * 每个设备同时盯 up+down（flags=3）：一台机常是同一个 eventN 同时声明两个键，
+     * 分开盯反而漏；ge_poll 靠 " DOWN" + 键名分辨是哪个键。 */
+    char devs[1024];
+    hm_key_scan_devs(devs, sizeof devs);
+    debug(L("dbg_vol_up_dev"), devs[0] ? devs : L("common_not_found"));
+    debug(L("dbg_vol_down_dev"), devs[0] ? devs : L("common_not_found"));
 
     {
         char list[1024];
-        snprintf(list, sizeof list, "%s", up);
+        snprintf(list, sizeof list, "%s", devs);
         char *tok = strtok(list, " ");
         while (tok) {
-            ge_add(tok, 1);
+            ge_add(tok, 3);
             debug(L("dbg_vol_up_listen"), tok);
-            tok = strtok(NULL, " ");
-        }
-        snprintf(list, sizeof list, "%s", down);
-        tok = strtok(list, " ");
-        while (tok) {
-            ge_add(tok, 2);
-            debug(L("dbg_vol_down_listen"), tok);
             tok = strtok(NULL, " ");
         }
     }

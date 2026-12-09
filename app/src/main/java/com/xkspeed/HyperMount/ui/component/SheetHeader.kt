@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,13 +31,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -58,6 +54,7 @@ import com.kyant.backdrop.backdrops.LayerBackdrop as GlassLayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop as glassLayerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberGlassBackdrop
 import com.xkspeed.HyperMount.ui.component.LocalHeaderControlHeld
+import com.xkspeed.HyperMount.ui.component.LocalSheetScrollOffset
 import com.xkspeed.HyperMount.ui.component.glass.InteractiveHighlight
 import com.xkspeed.HyperMount.ui.component.glass.LiquidGlassPill
 import com.xkspeed.HyperMount.ui.component.glass.LiquidTopBarButton
@@ -67,44 +64,21 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import com.xkspeed.HyperMount.ui.util.g2Shape
 import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.Search
 import com.xkspeed.HyperMount.ui.util.symbolPainter
 import androidx.compose.ui.graphics.painter.Painter
 
 /**
- * 标题行 = 条上方 2dp + 指示条 4dp + 按钮 46dp，合计 52dp。
- *
- * 面板顶端到按钮上沿只有 6dp（2dp 空白 + 4dp 条）。
- * 库自带的条固定在手柄区（24dp）正中，距面板顶 10dp，按这个要求就太高了，
- * 所以把库的条隐掉（`hideHandle`）、在这里自己画一条，位置跟着标题行走。
+ * 标题行高度：按钮 46dp，作为官方面板的 headerBottomContent 塞进去。
+ * 顶部模糊带与拖拽条由官方 GlassBottomSheet 统一绘制，这里不再自绘。
  */
 val SHEET_HEADER_HEIGHT = 52.dp
 
-/** 库拖拽手柄区 24dp 整个让给标题行：标题行从面板最顶端开始，条自己画在 2dp 处 */
-val SHEET_HEADER_LIFT = 24.dp
-
 private val HEADER_BUTTON = 46.dp
-
-/** 指示条：与库同尺寸（45 × 4，圆角 2），只是位置由我们定 */
-private val HANDLE_TOP_GAP = 2.dp
-private val HANDLE_HEIGHT = 4.dp
-private val HANDLE_WIDTH = 45.dp
 
 /** 图标按按钮比例放大：46dp 圆配 25dp 图标，看着和 42dp 圆配 23dp 一样满 */
 private val HEADER_ICON = 25.dp
-
-/**
- * 顶部遮罩：满浓度铺到 40dp，再从 40dp 线性淡到 72dp 全透明。
- *
- * 层高就是 72dp —— 超过标题行 52dp 的那 20dp 向下溢出、压在列表首项上。
- * 面板在 Dialog 窗口里，几种模糊链都画不出东西，这里只用实色渐变。
- */
-private const val FADE_TOP_ALPHA = 1f
-private const val FADE_START_DP = 40f
-private const val FADE_END_DP = 72f
-private const val FADE_START_FRACTION = FADE_START_DP / FADE_END_DP
 
 /** 搜索展开 / 收起：整行宽度、放大镜位移、透明度都吃这一条，200ms */
 private const val SEARCH_ANIM_MS = 200
@@ -227,34 +201,13 @@ fun GlassSheetHeader(
         // 层高、比例、落点全错位。72dp 是真的 72dp，超过 52 的那 20dp 向下溢出、
         // 压在列表首项上。
         //
-        // 40dp 往上保持满浓度，40..72dp 线性收到 0
-        val fadeColor = MiuixTheme.colorScheme.surface
-        val solid = fadeColor.copy(alpha = FADE_TOP_ALPHA)
-        val clear = fadeColor.copy(alpha = 0f)
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .requiredHeight(FADE_END_DP.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0f to solid,
-                        FADE_START_FRACTION to solid,
-                        1f to clear,
-                    ),
-                ),
-        )
-
-        // 自绘的拖拽条：位置贴着手柄下沿，不像库里那样在 24dp 区里居中
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = HANDLE_TOP_GAP)
-                .width(HANDLE_WIDTH)
-                .height(HANDLE_HEIGHT)
-                .clip(g2Shape(2.dp))
-                .background(MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.25f)),
-        )
+        // 滚动渐显的强度：0（静止）→ 1（滚动超过 ramp），带动画避免硬切。
+        // 只有滚动了才糊，静止时顶栏是清晰的（与 miuix GlassBottomSheet 一致）。
+        // 顶部模糊带与拖拽条已交给官方 GlassBottomSheet 的 progressiveBlur 统一绘制：
+        // 官方采样源录了面板自己的玻璃材质、scrim/blend 与面板共用 containerColor，
+        // 不会像自绘那样用 background 近黑色 scrim 叠 surface 采样层导致顶部发黑。
+        // 这里只保留按钮玻璃的滚动采样节拍（samplingTick）。
+        val scrollOffset = LocalSheetScrollOffset.current
 
         BoxWithConstraints(
             Modifier
@@ -343,6 +296,8 @@ fun GlassSheetHeader(
                             onLongPress = onLeadingLongPress,
                             iconRotation = leadingRotation,
                             iconScale = leadingScale,
+                            // 列表滚动时驱动按钮玻璃重采样，否则只在按压/展开才刷新
+                            samplingTick = scrollOffset,
                         )
                         Text(
                             title,
@@ -365,6 +320,7 @@ fun GlassSheetHeader(
                         backdrop = backdrop,
                         height = HEADER_BUTTON,
                         glassAlpha = { glass },
+                        samplingTick = scrollOffset,
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .width(barWidth)

@@ -20,10 +20,8 @@ import com.xkspeed.HyperMount.core.Snapshot
 import com.xkspeed.HyperMount.core.Snapshots
 import com.xkspeed.HyperMount.i18n.t
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.xkspeed.HyperMount.ui.component.GlassSheet
 import com.xkspeed.HyperMount.ui.component.GlassSheetHeader
-import com.xkspeed.HyperMount.ui.component.SHEET_HEADER_HEIGHT
-import com.xkspeed.HyperMount.ui.component.SHEET_HEADER_LIFT
-import com.xkspeed.HyperMount.ui.component.SteppedBottomSheet
 import com.xkspeed.HyperMount.ui.component.rememberSheetBackdrop
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -34,7 +32,7 @@ import com.xkspeed.HyperMount.ui.util.symbolPainter
 /**
  * 救砖组件选择面板
  *
- * 和快照面板共用同一套底部弹出模板（玻璃标题行、无极高度、贴顶下拉关闭），
+ * 和快照面板共用同一套底部弹出模板（官方玻璃面板 + 我们的玻璃标题行），
  * 区别只有左上角：那边是「记录快照」，这里是「关闭」—— 这一屏只挑一份，不再记新的。
  * 从组件快照里挑一份当崩溃后的回滚目标；挑不出来就直接回滚系统预装版。
  *
@@ -69,20 +67,15 @@ fun RescuePickSheet(
         list.filter { it.name.contains(query.trim(), ignoreCase = true) }
     }
 
-    SteppedBottomSheet(
+    GlassSheet(
         show = show,
         onDismissRequest = onDismiss,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 18.dp),
-        headerHeight = SHEET_HEADER_HEIGHT,
-        headerLift = SHEET_HEADER_LIFT,
-        hideHandle = true,
-        // 搜索态别抢输入框的选词手势
-        headerDragEnabled = !searching,
-        header = { expanded ->
+        header = {
             GlassSheetHeader(
                 title = t("救砖组件", "Rescue component"),
                 backdrop = backdrop,
-                expanded = expanded,
+                expanded = true,
                 leadingIcon = symbolPainter(MiuixIcons.Symbol.Close1),
                 leadingDescription = t("关闭", "Close"),
                 onLeading = onDismiss,

@@ -396,7 +396,7 @@ object McpTools {
             val r = Logcat.start(
                 pkg = monitorPkg,
                 seconds = seconds,
-                sizeLimitKb = LogConfig.sizeLimitKb,
+                sizeLimitKb = Logcat.DEFAULT_SIZE_KB,
                 targetApk = staged,
                 autoRollback = autoReplace,
                 rescueApk = LogConfig.componentRescue,

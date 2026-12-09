@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
@@ -38,6 +39,8 @@ fun LiquidGlassPill(
     modifier: Modifier = Modifier,
     height: Dp = 42.dp,
     glassAlpha: () -> Float = { 1f },
+    /** 采样刷新节拍：在 effects 里读一次，state 变化时驱动 kyant 重采样 backdrop */
+    samplingTick: () -> Float = { 0f },
     content: @Composable BoxScope.() -> Unit,
 ) {
     val isLightTheme = !isInDarkTheme()
@@ -51,6 +54,12 @@ fun LiquidGlassPill(
 
     Box(
         modifier
+            .graphicsLayer {
+                // 与 LiquidTopBarButton 同理：滚动偏移在这一层读一次，
+                // snapshot state 变化时整块重绘，内部 drawBackdrop 跟着重采样。
+                @Suppress("UNUSED_EXPRESSION")
+                samplingTick()
+            }
             .height(height)
             // 裁到胶囊里：调用方拉长/收窄时超出部分不能画到形状外面
             .clip(shape),
@@ -64,6 +73,8 @@ fun LiquidGlassPill(
                     backdrop = backdrop,
                     shape = { shape },
                     effects = {
+                        // 列表滚动时驱动 kyant 重采样（见 LiquidTopBarButton 同名参数）
+                        samplingTick()
                         vibrancy()
                         blur(4f.dp.toPx() * glassScale)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

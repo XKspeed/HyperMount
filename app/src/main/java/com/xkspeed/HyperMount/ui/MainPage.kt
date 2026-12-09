@@ -63,10 +63,8 @@ import com.xkspeed.HyperMount.ui.components.BottomActions
 import com.xkspeed.HyperMount.ui.components.SectionCard
 import com.xkspeed.HyperMount.ui.components.locateHighlight
 import com.xkspeed.HyperMount.ui.components.StatusDot
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -126,6 +124,7 @@ fun MainPage(
     val running = MainUiState.running
     val logLines = MainUiState.logLines
     val logSize = MainUiState.logSize
+    val extended = MainUiState.extended
     val logListState = rememberLazyListState()
 
     // 进页面先把累计回滚次数捞出来 不用等第一次轮询
@@ -149,6 +148,7 @@ fun MainPage(
             val p = Logcat.poll(s.file)
             MainUiState.logLines = if (p.text.isBlank()) emptyList() else p.text.lines()
             MainUiState.logSize = p.size
+            MainUiState.extended = p.extended
             MainUiState.running = p.running
             if (!p.running) {
                 MainUiState.rescued = Logcat.rescuedCount()
@@ -239,16 +239,6 @@ fun MainPage(
                 }
                 return@launch
             }
-            // 老配置没记包名：开跑前补读一次，用来判断是不是 plugin
-            val tpkg = LogConfig.targetPkg.ifBlank {
-                withContext(Dispatchers.IO) { packageNameOf(context, java.io.File(target)) }.orEmpty()
-            }
-            if (tpkg.isNotBlank() && tpkg != LogConfig.targetPkg) {
-                LogConfig.targetPkg = tpkg
-                LogConfig.save(context)
-            }
-            val pluginMode = tpkg == Logcat.PLUGIN_PKG
-
             // 待测复制到 cache 再装：system_server 读不了 /storage 下的 fuse 文件
             val staged = when (val r = Logcat.stageTarget(target)) {
                 is Logcat.StageResult.Ok -> r.path
@@ -261,12 +251,13 @@ fun MainPage(
             when (
                 val r = Logcat.start(
                     pkg = Logcat.DEFAULT_PKG,
-                    seconds = LogConfig.seconds,
-                    sizeLimitKb = LogConfig.sizeLimitKb,
+                    seconds = Logcat.DEFAULT_SECONDS,
+                    sizeLimitKb = Logcat.DEFAULT_SIZE_KB,
                     targetApk = staged,
                     autoRollback = autoReplace,
                     rescueApk = LogConfig.componentRescue,
-                    pluginMode = pluginMode,
+                    // 组件页本来就是专门改组件的 pluginMode 恒开
+                    pluginMode = true,
                     fatalThreshold = state.fatalThreshold.toIntOrNull() ?: 3,
                     dir = state.logDir,
                 )
@@ -282,6 +273,7 @@ fun MainPage(
                     MainUiState.running = true
                     MainUiState.logLines = emptyList()
                     MainUiState.logSize = 0L
+                    MainUiState.extended = 0
                 }
             }
         }
@@ -372,12 +364,11 @@ fun MainPage(
                 onStop = { stopTest() },
             )
         },
-        // 右上角：进配置页（抓取时长 / 日志大小判定）
-        // 用齿轮：底栏「设置」已经换成扳手 这里再放齿轮不会撞
-        onTopAction = onOpenConfig,
-        topActionIcon = symbolPainter(MiuixIcons.Symbol.Settings),
-        topActionDescription = t("配置", "Config"),
-        topActionIconSize = TopBarTuning.MENU_ICON_SIZE.dp,
+        // 配置页已无可调项，入口暂时隐藏；以后要加配置，放开下面几行即可
+        // onTopAction = onOpenConfig,
+        // topActionIcon = symbolPainter(MiuixIcons.Symbol.Settings),
+        // topActionDescription = t("配置", "Config"),
+        // topActionIconSize = TopBarTuning.MENU_ICON_SIZE.dp,
     ) {
         // ---- 状态卡 ----
         item {
@@ -403,7 +394,11 @@ fun MainPage(
                         buildString {
                             if (running) {
                                 append(Logcat.DEFAULT_PKG)
-                                append(t(" · 抓取 ", " · Capturing ")).append(LogConfig.seconds).append(t(" 秒", " s"))
+                                append(t(" · 抓取 ", " · Capturing "))
+                                    .append(Logcat.DEFAULT_SECONDS + extended).append(t(" 秒", " s"))
+                                if (extended > 0) {
+                                    append(t(" · 已延长 ", " · Extended +")).append(extended).append(t(" 秒", " s"))
+                                }
                             } else {
                                 val last = LastRun.text()
                                 if (last.isBlank()) {
@@ -600,6 +595,7 @@ private object MainUiState {
     var running by mutableStateOf(false)
     var logLines by mutableStateOf<List<String>>(emptyList())
     var logSize by mutableStateOf(0L)
+    var extended by mutableIntStateOf(0)
     var rescued by mutableIntStateOf(0)
 }
 

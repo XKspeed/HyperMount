@@ -10,6 +10,11 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,6 +68,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,6 +96,7 @@ import com.xkspeed.HyperMount.ui.components.SectionCard
 import com.xkspeed.HyperMount.ui.components.StatusDot
 import com.xkspeed.HyperMount.ui.util.LocalIsWideScreen
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
+import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import com.xkspeed.HyperMount.ui.util.pageContentPadding
 import com.xkspeed.HyperMount.ui.util.pageScrollModifiers
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
@@ -109,6 +117,7 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.window.WindowDialog
 import com.xkspeed.HyperMount.ui.component.mountOverScrollVertical
 import com.xkspeed.HyperMount.ui.util.g2Capsule
+import top.yukonga.miuix.kmp.icon.symbol.Lock
 import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.Update
@@ -121,6 +130,7 @@ private val UpdateGreen = Color(0xFF2E7D32)
 fun HomePage(
     padding: PaddingValues,
     state: ModuleState,
+    stateLoaded: Boolean,
     rootOk: Boolean?,
     busy: Boolean,
     moduleLatest: UpdateInfo?,
@@ -133,6 +143,35 @@ fun HomePage(
     onOpenVolumeCheck: () -> Unit = {},
     onExportModule: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    // 进页面先照常显示系统界面页，模块在后台校验，校验中不弹锁（避免冷启动闪一下锁定）。
+    // 只有校验结束（stateLoaded）且确认无模块 / 作者非 XKspeed 才弹锁；校验通过才受理操作。
+    // 没有 root 时交给 root 提示卡，不算模块校验失败。
+    val lockReason = when {
+        !stateLoaded -> null
+        rootOk != true -> null
+        state.version.isBlank() -> t("未刷入配套挂载模块", "No matching mount module installed")
+        !state.moduleAuthor.equals("XKspeed", ignoreCase = true) ->
+            t("当前模块不是 XKspeed 版", "Module is not an XKspeed build")
+        else -> null
+    }
+    // 校验已结束 + 校验通过，才允许执行界面页内的操作；
+    // 校验中点任何操作都给明确提示，不静默 return（UI 规范）。
+    val moduleVerified = stateLoaded && rootOk == true && lockReason == null
+    fun blockIfUnverified(): Boolean {
+        if (moduleVerified) return false
+        toast(
+            context,
+            if (!stateLoaded) t("正在校验模块 稍后再试", "Verifying module, try again shortly")
+            else t("模块校验未通过 操作已停用", "Module check failed, actions disabled"),
+        )
+        return true
+    }
+    if (lockReason != null) {
+        SystemUiLockedPage(reason = lockReason)
+        return
+    }
+
     // 快照从底部弹出 不另开页面
     var showSnapshots by remember { mutableStateOf(false) }
     val isWideScreen = LocalIsWideScreen.current
@@ -156,7 +195,6 @@ fun HomePage(
     var showVolumeGate by remember { mutableStateOf(false) }
     // 拦下来是因为「校验过时」（系统版本变了）还是「从没校验」
     var volumeGateStale by remember { mutableStateOf(false) }
-    val context = LocalContext.current
 
     val backdrop = rememberBlurBackdrop()
 
@@ -227,6 +265,7 @@ fun HomePage(
                 backdrop = backdrop,
                 glassAlpha = glassAlpha,
                 rootOk = rootOk,
+                guard = ::blockIfUnverified,
                 onOpenSettings = onOpenSettings,
             )
         },
@@ -275,6 +314,7 @@ fun HomePage(
                 ready = state.targetPath.isNotBlank(),
                 // 条件不满足不再灰按钮：点了统一弹提示 并带用户去对应的卡
                 onStart = {
+                    if (blockIfUnverified()) return@BottomActions
                     when {
                         rootOk != true -> scope.launch { UiFeedback.toast(t("还没拿到 root 权限", "Root access not granted yet")) }
                         !state.rescueReady -> scope.launch {
@@ -305,7 +345,9 @@ fun HomePage(
                         else -> showStartConfirm = true
                     }
                 },
-                onStop = onStop,
+                onStop = {
+                    if (!blockIfUnverified()) onStop()
+                },
             )
         },
     ) {
@@ -417,7 +459,7 @@ fun HomePage(
                             title = t("救砖界面", "Rescue build"),
                             // 没选就传 null 而不是空串：空串仍占一行行高 标题会被顶偏
                             summary = if (state.rescueReady) "MiuiSystemUI.apk" else null,
-                            onClick = onPickRescue,
+                            onClick = { if (!blockIfUnverified()) onPickRescue() },
                             // 跑起来之后两个 apk 都锁死：脚本用的是启动那一刻的路径
                             enabled = !state.daemonRunning && !busy,
                             modifier = Modifier.locateHighlight(LocateTarget.HOME_RESCUE),
@@ -429,19 +471,19 @@ fun HomePage(
                             } else {
                                 null
                             },
-                            onClick = onPickTarget,
+                            onClick = { if (!blockIfUnverified()) onPickTarget() },
                             enabled = !state.daemonRunning && !busy,
                             modifier = Modifier.locateHighlight(LocateTarget.HOME_TARGET),
                         )
                         // 快照：从底部拉起，记录当下这份 / 导出 / 设为救砖都在里面
                         ArrowPreference(
                             title = t("界面快照", "Interface snapshots"),
-                            onClick = { showSnapshots = true },
+                            onClick = { if (!blockIfUnverified()) showSnapshots = true },
                         )
                         // 保存无日志的「挂载界面」正式包：给改完界面的人分发用
                         ArrowPreference(
                             title = t("保存为挂载模块", "Save as mount module"),
-                            onClick = onExportModule,
+                            onClick = { if (!blockIfUnverified()) onExportModule() },
                         )
                     }
                 }
@@ -553,6 +595,73 @@ fun HomePage(
     )
 }
 
+/**
+ * 系统界面页的锁定态：没有配套模块 / 作者不是 XKspeed 时显示。
+ *
+ * 版式照音量校验页的居中骨架：屏幕中上方一个大锁图标（带缓慢呼吸动画），
+ * 底下写清锁定原因。底栏三页切换在 App 外层，锁这里不影响切到组件 / 设置页。
+ */
+@Composable
+private fun SystemUiLockedPage(reason: String) {
+    val infinite = rememberInfiniteTransition(label = "sysUiLockBreath")
+    // 轻微呼吸：96% ↔ 104%，2 秒一轮来回，只是"活着"的提示，不抢注意力
+    val breath by infinite.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "sysUiLockScale",
+    )
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(pageBackgroundColor()),
+    ) {
+        AnimatedVisibility(
+            visible = true,
+            // align/offset 必须挂在 AnimatedVisibility 本身（BoxScope 内才生效）；
+            // 放到 content 的 Column 上对齐的是内容自身，等于没对齐，图标会贴顶被裁掉
+            modifier = Modifier.align(Alignment.Center).offset(y = (-48).dp),
+            enter = fadeIn(tween(320)) + scaleIn(tween(320), initialScale = 0.92f),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    painter = symbolPainter(MiuixIcons.Symbol.Lock),
+                    contentDescription = null,
+                    tint = MiuixTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .size(96.dp)
+                        .graphicsLayer {
+                            scaleX = breath
+                            scaleY = breath
+                        },
+                )
+                Spacer(Modifier.height(24.dp))
+                Text(
+                    t("界面已锁定", "Interface locked"),
+                    color = MiuixTheme.colorScheme.onSurface,
+                    style = MiuixTheme.textStyles.title2,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    reason,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.subtitle,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
 /** 顶栏胶囊左侧「强制重启系统界面」键的状态 */
 private enum class KillPillState { Idle, Vanishing, Armed, Firing, Resetting }
 
@@ -576,6 +685,8 @@ private fun SystemUiKillPill(
     backdrop: Backdrop,
     glassAlpha: () -> Float,
     rootOk: Boolean?,
+    /** 模块校验未通过时拦下操作并提示；返回 true 表示已拦下 */
+    guard: () -> Boolean,
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -610,6 +721,7 @@ private fun SystemUiKillPill(
     }
 
     fun onKillTap() {
+        if (guard()) return
         when (state) {
             KillPillState.Idle -> {
                 if (rootOk != true) {
@@ -658,7 +770,11 @@ private fun SystemUiKillPill(
     val tapState = rememberUpdatedState<(Offset) -> Unit>({ pos ->
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         val halfPx = with(density) { widthNow.value.toPx() } / 2f
-        if (pos.x < halfPx) onKillTap() else onOpenSettings()
+        if (pos.x < halfPx) {
+            onKillTap()
+        } else if (!guard()) {
+            onOpenSettings()
+        }
     })
     val pillPress = remember(scope) {
         InteractiveHighlight(

@@ -79,16 +79,17 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur as kyantBlur
-import com.kyant.backdrop.shadow.Shadow
+import com.xkspeed.HyperMount.ui.component.LocalGlassBackdrop
 import com.xkspeed.HyperMount.ui.component.LocalPageBackdrop
 import com.xkspeed.HyperMount.ui.component.OverlayEntry
 import com.xkspeed.HyperMount.ui.component.OverlayHost
+import com.xkspeed.HyperMount.ui.component.glass.ScrimBackdrop
 import com.xkspeed.HyperMount.ui.component.glass.glassBlurScale
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
-import top.yukonga.miuix.kmp.material.EdgeStrokes
-import top.yukonga.miuix.kmp.material.edgeStroke
+import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
+import top.yukonga.miuix.kmp.glass.GlassDialogDefaults
+import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.material.GlassShape
 
 /**
  * 分组卡片
@@ -294,7 +295,7 @@ fun StatusDot(color: androidx.compose.ui.graphics.Color, size: Int = 9) {
 /**
  * Miuix 风格对话框（根层玻璃）
  *
- * 和 [SteppedBottomSheet] 一样走 [OverlayHost]：只有回到页面根层，
+ * 和 [com.xkspeed.HyperMount.ui.component.GlassSheet] 一样走 [OverlayHost]：只有回到页面根层，
  * 才能采到页面 backdrop、做出与 miuix GlassDialog 同一套的玻璃
  * （60dp 模糊 + 0.72 表面 + bloom 描边）。
  */
@@ -307,6 +308,8 @@ fun MiuixDialog(
     val entry = remember { OverlayEntry() }
     // 页面里调用时用页面的采样层；App 根层调用（无 root 提示）退回最近登记的那份
     val pageBackdrop = LocalPageBackdrop.current ?: OverlayHost.backdrop
+    // 对话框材质改走 miuix 官方 glass，用页面级 miuix 采样层
+    val glassBackdrop = LocalGlassBackdrop.current
 
     DisposableEffect(Unit) {
         onDispose { if (OverlayHost.dialog === entry) OverlayHost.dialog = null }
@@ -318,6 +321,7 @@ fun MiuixDialog(
             DialogWindow(
                 title = title,
                 backdrop = pageBackdrop,
+                glassBackdrop = glassBackdrop,
                 onDismiss = onDismiss,
                 content = content,
             )
@@ -329,6 +333,7 @@ fun MiuixDialog(
 private fun DialogWindow(
     title: String,
     backdrop: Backdrop?,
+    glassBackdrop: MiuixBackdrop?,
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -338,6 +343,21 @@ private fun DialogWindow(
     val shape = remember { g2Shape(28.dp) }
     val surfaceColor =
         if (isLight) Color.White.copy(alpha = 0.72f) else Color(0xFF1C1C1E).copy(alpha = 0.72f)
+
+    // 官方玻璃材质：与真 GlassDialog 同一套 material/stroke/shape
+    val glassShape = remember { GlassShape(28.dp) }
+    val dialogMaterial = GlassDialogDefaults.material().let {
+        it.copy(blurRadius = (it.blurRadius.value * glassBlurScale).dp)
+    }
+    val dialogStroke = GlassDialogDefaults.stroke()
+    val dialogFallback = remember(surfaceColor) {
+        Modifier.clip(glassShape).background(surfaceColor)
+    }
+    // 与官方 glassDialogSurface 一致：采样前先叠一层窗口遮罩色再模糊，
+    // 透出来的底色才和外面那层 20% 黑一致（不叠的话玻璃偏亮、像没采样）
+    val effectiveBackdrop = remember(glassBackdrop) {
+        glassBackdrop?.let { ScrimBackdrop(it, Color(0x33000000)) }
+    }
 
     // 入场：从小一号淡入，跟系统对话框的观感对齐
     val appear = remember { Animatable(0f) }
@@ -364,25 +384,16 @@ private fun DialogWindow(
                     scaleX = s
                     scaleY = s
                 }
+                // 官方玻璃材质：与真 GlassDialog 同一套；glassPanel 自带阴影与实色 fallback
                 .then(
-                    if (backdrop != null) {
-                        Modifier
-                            .drawBackdrop(
-                                backdrop = backdrop,
-                                shape = { shape },
-                                effects = { kyantBlur(60.dp.toPx() * glassBlurScale) },
-                                highlight = { null },
-                                shadow = { Shadow.Default },
-                                innerShadow = { null },
-                                onDrawSurface = { drawRect(surfaceColor) },
-                            )
-                            .edgeStroke(
-                                shape = shape,
-                                stroke = if (isLight) EdgeStrokes.MiddleLight else EdgeStrokes.MiddleDark,
-                            )
-                    } else {
-                        Modifier.background(MiuixTheme.colorScheme.surface, shape)
-                    }
+                    Modifier.glassPanel(
+                        backdrop = effectiveBackdrop,
+                        shape = glassShape,
+                        material = dialogMaterial,
+                        stroke = dialogStroke,
+                        shading = false,
+                        fallback = dialogFallback,
+                    )
                 )
                 .clip(shape)
                 // 吃掉点击，别穿透到遮罩

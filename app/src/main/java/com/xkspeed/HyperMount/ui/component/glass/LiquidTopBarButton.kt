@@ -86,6 +86,11 @@ fun LiquidTopBarButton(
      * 传 √2 才能把视觉尺寸拉回一致。与外层的按压缩放是两个独立图层，不会打架。
      */
     iconScale: Float = 1f,
+    /**
+     * 采样刷新节拍：在 effects 里读一次，state 变化时驱动 kyant 重采样 backdrop。
+     * 面板标题行传滚动偏移，列表滚动时玻璃跟着更新；不传则只有按压/重组才刷新。
+     */
+    samplingTick: () -> Float = { 0f },
 ) {
     val rotation by animateFloatAsState(targetValue = iconRotation, label = "buttonIconRotation")
     val iconScaleAnim by animateFloatAsState(targetValue = iconScale, label = "buttonIconScale")
@@ -131,6 +136,12 @@ fun LiquidTopBarButton(
             // 而不是 drawBackdrop 的采样层：采样层内动会让磨砂内容在固定的圆形
             // 窗口里滑动（看着像被圆罩圈住），图标也不会跟玻璃一起动。
             .graphicsLayer {
+                // 滚动偏移在这一层读一次：与 pressProgress 同理，snapshot state
+                // 变化时这一层重绘，内部的 drawBackdrop 跟着重新采样。此前只放在
+                // effects lambda 里，实测滚动不刷新、只有按压（pressProgress 变化
+                // 触发本层重绘）才刷新，故在这里补一条读取。
+                @Suppress("UNUSED_EXPRESSION")
+                samplingTick()
                 val progress = interactiveHighlight.pressProgress
                 // 按压放大 +6dp 当量（42dp 圆 ≈ 14%）
                 val scale = 1f + 6f.dp.toPx() / buttonHeight.toPx() * progress
@@ -197,6 +208,9 @@ fun LiquidTopBarButton(
                     // 与 Sonify 底栏胶囊 / 迷你播放器收起态逐项对齐：vibrancy + blur(4dp) + lens(8,24)。
                     // lens 不用底栏的 16/32——42dp 小圆上 16dp 折射带宽占比过大，会糊成一圈。
                     effects = {
+                        // 读一次即可建立 snapshot 订阅：列表滚动时 kyant 会 invalidate
+                        // 重采样，否则玻璃只在按压/展开（外层图层重绘）时才更新
+                        samplingTick()
                         vibrancy()
                         blur(4f.dp.toPx() * glassScale)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

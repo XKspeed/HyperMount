@@ -108,6 +108,9 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.5-rc04")
     // 二级页转场 + 预测性返回（NavDisplay / NavTransitions）
     implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-rc04")
+    // 液态玻璃弹层：GlassBottomSheet / GlassDialog（material 为其传递依赖，显式列出固定版本）
+    implementation("top.yukonga.miuix.kmp:miuix-material-android:0.9.5-rc04")
+    implementation("top.yukonga.miuix.kmp:miuix-glass-android:0.9.5-rc04")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     // 液态玻璃引擎：AGSL 渐进模糊 + 折射/内阴影/描边高光

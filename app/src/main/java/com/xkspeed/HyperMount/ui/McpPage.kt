@@ -32,7 +32,7 @@ import com.xkspeed.HyperMount.core.McpService
 import com.xkspeed.HyperMount.core.mcp.McpConfig
 import com.xkspeed.HyperMount.core.mcp.McpServerState
 import com.xkspeed.HyperMount.i18n.t
-import com.xkspeed.HyperMount.ui.component.SteppedBottomSheet
+import com.xkspeed.HyperMount.ui.component.GlassSheet
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -194,7 +194,7 @@ fun McpPage(onBack: () -> Unit) {
     }
 
     // 自定义端口：端口变了要重新 bind，开着服务就热重启一次
-    SteppedBottomSheet(
+    GlassSheet(
         show = showPortSheet,
         title = t("自定义端口", "Custom port"),
         onDismissRequest = { showPortSheet = false },
@@ -239,7 +239,7 @@ fun McpPage(onBack: () -> Unit) {
     }
 
     // 自定义令牌：服务端每次请求现读 McpConfig.token，改完不用重启
-    SteppedBottomSheet(
+    GlassSheet(
         show = showTokenSheet,
         title = t("自定义令牌", "Custom token"),
         onDismissRequest = { showTokenSheet = false },
