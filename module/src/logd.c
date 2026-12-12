@@ -229,11 +229,14 @@ static void kill_child(pid_t p) {
 
 /* ---------------- 三个模式 ---------------- */
 
-/* 开机日志：清空后抓 N 秒；stream 要抢时就提前收尾 */
+/* 开机日志：清空后抓 N 秒；stream 要抢时就提前收尾。
+ *
+ * 不参与 logd.lock：开机抓一次，和救砖 stream 的时间窗基本不重叠；
+ * 开机 capture 占着锁会让 stream 拿不到锁、判 fatal 的日志抓不到。
+ * 两者靠 preempt 标记协调（stream 写标记，capture 看到就提前收尾），
+ * 不需要锁。dump/stream 之间仍用 logd.lock 互斥。 */
 static int do_capture(int seconds) {
     if (LOG_MODE == 0 || LOG_DIR[0] == 0) return 0;
-    int lock = take_lock(0);
-    if (lock < 0) return 0; /* 已经有人在抓，这次跳过 */
 
     mkdirs(LOG_DIR);
     clean_old_logs();
@@ -242,10 +245,7 @@ static int do_capture(int seconds) {
     char name[PATH_MAX + 256];
     make_name(name, sizeof name, 0);
     int fd = open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) {
-        close(lock);
-        return 0;
-    }
+    if (fd < 0) return 0;
     char *argv[] = {"logcat", "-b", "crash", NULL};
     pid_t c = spawn_logcat(argv, fd);
     close(fd);
@@ -258,7 +258,6 @@ static int do_capture(int seconds) {
 
     struct stat st;
     if (stat(name, &st) != 0 || st.st_size == 0) unlink(name);
-    close(lock);
     return 0;
 }
 

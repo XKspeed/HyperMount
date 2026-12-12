@@ -7,6 +7,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +36,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.LayoutDirection
@@ -43,20 +53,28 @@ import com.xkspeed.HyperMount.core.SystemVersion
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.GlassEffectState
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
+import com.xkspeed.HyperMount.ui.components.CardSliderPreference
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import com.xkspeed.HyperMount.ui.components.BackIcon
 import com.xkspeed.HyperMount.ui.components.SectionCard
+import com.xkspeed.HyperMount.ui.ios.IosGroup
+import com.xkspeed.HyperMount.ui.ios.IosMenuRow
+import com.xkspeed.HyperMount.ui.ios.IosPage
+import com.xkspeed.HyperMount.ui.ios.IosSliderRow
+import com.xkspeed.HyperMount.ui.ios.IosSwitchRow
 import com.xkspeed.HyperMount.ui.components.SliderInputPreference
 import com.xkspeed.HyperMount.ui.util.pageContentPadding
 import com.xkspeed.HyperMount.ui.util.pageScrollModifiers
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
-import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import com.xkspeed.HyperMount.ui.components.LiquidSelectHost
 import com.xkspeed.HyperMount.ui.components.LiquidSelectPreference
 import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
 
@@ -247,6 +265,116 @@ fun UiSettingsPage(onBack: () -> Unit) {
     }
 
     val select = rememberLiquidSelectState()
+    val iosStyle = ThemeState.uiStyle == ThemeState.UI_STYLE_IOS
+
+    if (iosStyle) {
+        // iOS：主题页改用折叠大标题 + 分组列表，选项全部走菜单行
+        IosPage(title = t("主题", "Theme"), onBack = onBack) {
+            item {
+                IosGroup {
+                    IosMenuRow(
+                        title = t("UI 风格", "UI style"),
+                        options = listOf("HyperOS", "iOS"),
+                        selectedIndex = ThemeState.uiStyle.coerceIn(0, 1),
+                        onSelectedIndexChange = {
+                            ThemeState.uiStyle = it
+                            ThemeState.save(context)
+                        },
+                        showTopSeparator = false,
+                    )
+                    IosMenuRow(
+                        title = t("主题模式", "Theme mode"),
+                        options = themeBrightnessItems(),
+                        selectedIndex = brightnessIndex,
+                        onSelectedIndexChange = {
+                            saveMode(if (monet) ThemeState.MODE_MONET_SYSTEM + it else it)
+                        },
+                    )
+                    IosSwitchRow(
+                        title = t("莫奈取色", "Monet color"),
+                        checked = monet,
+                        onCheckedChange = { on ->
+                            saveMode(if (on) ThemeState.MODE_MONET_SYSTEM + brightnessIndex else brightnessIndex)
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = monet,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        Column {
+                            IosMenuRow(
+                                title = t("种子色", "Seed color"),
+                                options = seedItems,
+                                selectedIndex = ThemeState.seedIndex.coerceIn(0, seedItems.size - 1),
+                                onSelectedIndexChange = {
+                                    ThemeState.seedIndex = it
+                                    ThemeState.save(context)
+                                },
+                            )
+                            AnimatedVisibility(
+                                visible = ThemeState.seedIndex > 0,
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically(),
+                            ) {
+                                Column {
+                                    IosMenuRow(
+                                        title = t("调色风格", "Palette style"),
+                                        subtitle = paletteStyleSummaries()[
+                                            ThemeState.paletteStyle.coerceIn(0, PALETTE_STYLES.size - 1)
+                                        ],
+                                        options = PALETTE_STYLES,
+                                        selectedIndex = ThemeState.paletteStyle.coerceIn(0, PALETTE_STYLES.size - 1),
+                                        onSelectedIndexChange = {
+                                            ThemeState.paletteStyle = it
+                                            ThemeState.save(context)
+                                        },
+                                    )
+                                    IosMenuRow(
+                                        title = t("色彩规范", "Color spec"),
+                                        subtitle = colorSpecSummaries()[
+                                            ThemeState.colorSpec.coerceIn(0, COLOR_SPECS.size - 1)
+                                        ],
+                                        options = COLOR_SPECS,
+                                        selectedIndex = ThemeState.colorSpec.coerceIn(0, COLOR_SPECS.size - 1),
+                                        onSelectedIndexChange = {
+                                            ThemeState.colorSpec = it
+                                            ThemeState.save(context)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                // iOS 风格的顶栏 / 底栏都固定是 Glasmio 那套，「模糊强度」只作用于
+                // HyperOS 的玻璃；留在这里拉了没反应，整行不显示（miuix 分支仍保留）
+                GlassDiffusionControl(
+                    value = GlassEffectState.diffusion,
+                    onValueChange = {
+                        GlassEffectState.diffusion = it
+                        GlassEffectState.save(context)
+                    },
+                )
+            }
+            item {
+                IosGroup(title = t("交互", "Interaction")) {
+                    IosSwitchRow(
+                        title = t("预测性返回手势", "Predictive back"),
+                        checked = UiConfigState.predictiveBack,
+                        onCheckedChange = {
+                            UiConfigState.predictiveBack = it
+                            UiConfigState.save(context)
+                        },
+                        showTopSeparator = false,
+                    )
+                }
+            }
+        }
+        return
+    }
 
     ScrollPage(
         title = t("主题", "Theme"),
@@ -254,9 +382,20 @@ fun UiSettingsPage(onBack: () -> Unit) {
         bottomPadding = stableNavigationBarHeight() + 24.dp,
         overlay = { bd -> LiquidSelectHost(select, bd) },
     ) {
-                // 三样都在一张卡里：明暗三档 / 莫奈取色 / 种子色
+                // 四样都在一张卡里：UI 风格 / 明暗三档 / 莫奈取色 / 种子色
                 item {
                     SectionCard {
+                        // UI 框架风格：排在最上面，和主题模式一样点开选
+                        LiquidSelectPreference(
+                            title = t("UI 风格", "UI style"),
+                            items = listOf("HyperOS", "iOS"),
+                            selectedIndex = ThemeState.uiStyle.coerceIn(0, 1),
+                            onSelectedIndexChange = {
+                                ThemeState.uiStyle = it
+                                ThemeState.save(context)
+                            },
+                            state = select,
+                        )
                         // 一：明暗三档
                         LiquidSelectPreference(
                             title = t("主题模式", "Theme mode"),
@@ -385,8 +524,9 @@ fun UiSettingsPage(onBack: () -> Unit) {
 
                 item { SmallTitle(t("玻璃效果", "Glass effects")) }
                 item {
-                    SectionCard {
-                        SliderInputPreference(
+                    Column {
+                        // 标题在卡外、滑杆裸放：原来整块塞一张卡，一行字 + 一条滑杆就把卡撑得很高
+                        CardSliderPreference(
                             title = t("模糊强度", "Blur strength"),
                             value = GlassEffectState.blurScale,
                             // 出厂就是 1.0 倍
@@ -401,13 +541,6 @@ fun UiSettingsPage(onBack: () -> Unit) {
                             toInput = { it * 100f },
                             fromInput = { it / 100f },
                             inputUnit = "%",
-                        )
-                        BasicComponent(
-                            title = t("重置", "Reset"),
-                            onClick = {
-                                GlassEffectState.blurScale = 1f
-                                GlassEffectState.save(context)
-                            },
                         )
                     }
                 }
@@ -427,4 +560,69 @@ fun UiSettingsPage(onBack: () -> Unit) {
                 }
             }
 
+}
+
+/**
+ * 玻璃浓度：卡内一行标题 + 滑杆，滑杆两端各一个「透明 / 着色」图示。
+ *
+ * 滑杆直接放进 [IosGroup]，采样源由分组自带的 `IosGlassScope` 提供 ——
+ * 与 demo 页（`GlasmioDemoPage`）同一形态。别再给滑杆单独套 `GlasmioBackdropHost`：
+ * 那个宿主会在自己的范围里铺一层不透明底色，卡片上会多出一块颜色不一样的矩形。
+ */
+@Composable
+private fun GlassDiffusionControl(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    IosGroup {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            Text(
+                text = t("玻璃浓度", "Glass diffusion"),
+                style = IosTypography.body,
+                color = colors.content,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlassGlyph(filled = false, color = colors.secondaryContent)
+                Spacer(Modifier.width(12.dp))
+                GlasmioSlider(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp),
+                )
+                Spacer(Modifier.width(12.dp))
+                GlassGlyph(filled = true, color = colors.secondaryContent)
+            }
+        }
+    }
+}
+
+/** 滑杆两端的小图示：空心 = 透明，实心 = 着色 */
+@Composable
+private fun GlassGlyph(filled: Boolean, color: Color) {
+    Canvas(Modifier.size(18.dp)) {
+        val stroke = size.minDimension * 0.10f
+        val radius = CornerRadius(size.minDimension * 0.26f)
+        if (filled) {
+            drawRoundRect(color = color, cornerRadius = radius)
+        } else {
+            val inset = stroke / 2f
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - stroke, size.height - stroke),
+                cornerRadius = radius,
+                style = Stroke(width = stroke),
+            )
+        }
+    }
 }

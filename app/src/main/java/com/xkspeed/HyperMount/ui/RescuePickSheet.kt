@@ -22,6 +22,7 @@ import com.xkspeed.HyperMount.i18n.t
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.xkspeed.HyperMount.ui.component.GlassSheet
 import com.xkspeed.HyperMount.ui.component.GlassSheetHeader
+import com.xkspeed.HyperMount.ui.ios.IosSheetHeader
 import com.xkspeed.HyperMount.ui.component.rememberSheetBackdrop
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -71,6 +72,23 @@ fun RescuePickSheet(
         show = show,
         onDismissRequest = onDismiss,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 18.dp),
+        iosHeader = {
+            IosSheetHeader(
+                title = t("救砖组件", "Rescue component"),
+                // 关闭统一放右上角；左上角这张面板没有主操作
+                onClose = onDismiss,
+                searchable = true,
+                searching = searching,
+                query = query,
+                onQueryChange = { query = it },
+                onOpenSearch = { searching = true },
+                onCloseSearch = {
+                    searching = false
+                    query = ""
+                },
+                searchHint = t("搜索快照名", "Search snapshots"),
+            )
+        },
         header = {
             GlassSheetHeader(
                 title = t("救砖组件", "Rescue component"),

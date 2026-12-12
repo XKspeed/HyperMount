@@ -77,6 +77,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
 
+    androidResources {
+        // glasmio-icons 的 aar 里带 72MB 的 SF Symbols 资源（assets/glasmio/sfcompose/*.sfc）。
+        // 我们只在底栏用到三个名字，靠 GlasmioIconResolver 指到自己的矢量图，
+        // 这些 .sfc 一个都用不上 —— 打包时整类忽略，别把 72MB 装进 APK。
+        ignoreAssetsPattern =
+            "!.svn:!.git:.*:!CVS:!thumbs.db:!picasa.ini:!*.scc:*~:*.sfc"
+    }
+
     buildFeatures {
         compose = true
         // 设置页要显示应用版本（BuildConfig.VERSION_NAME）
@@ -126,4 +134,10 @@ dependencies {
     // 7z 打包：快照批量导出打成 .7z。AAR 自带 arm64-v8a 的 native 库（16KB page 对齐），
     // 通过 JitPack 发布；abiFilters 只留 arm64，其余 ABI 的 .so 不会进包。
     implementation("com.github.omicronapps:7-Zip-JBinding-4Android:Release-16.02-2.03")
+
+    // Glasmio —— iOS 27 Liquid Glass 风格 UI（主题页「UI 风格」切到 iOS 时用）
+    // 只依赖发布版 AAR：玻璃渲染的 native 随 AAR 下发，宿主不需要 NDK 27.1
+    implementation("io.github.neoruaa.glasmio:glasmio-scaffold:0.1.6")
+    implementation("io.github.neoruaa.glasmio:glasmio-preference:0.1.6")
+    implementation("io.github.neoruaa.glasmio:glasmio-icons:0.1.6")
 }

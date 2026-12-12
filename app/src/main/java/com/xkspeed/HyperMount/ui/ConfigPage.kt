@@ -4,8 +4,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
+import com.xkspeed.HyperMount.ui.ios.IosPage
 import com.xkspeed.HyperMount.ui.components.SectionCard
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -23,6 +25,10 @@ import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
  */
 @Composable
 fun ConfigPage(onBack: () -> Unit) {
+    if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+        IosPage(title = t("配置", "Config"), onBack = onBack) {}
+        return
+    }
     ScrollPage(
         title = t("配置", "Config"),
         onBack = onBack,

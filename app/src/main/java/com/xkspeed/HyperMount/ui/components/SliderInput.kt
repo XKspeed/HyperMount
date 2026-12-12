@@ -25,8 +25,12 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowDialog
+import com.xkspeed.HyperMount.ui.ios.AppDialog
+import com.xkspeed.HyperMount.ui.ios.AppDialogButton
+import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.i18n.t
+import com.xkspeed.HyperMount.ui.ios.AppFieldGroup
+import com.xkspeed.HyperMount.ui.ios.AppTextField
 import kotlin.math.roundToInt
 
 /**
@@ -39,6 +43,8 @@ import kotlin.math.roundToInt
 fun SliderInputPreference(
     title: String,
     summary: String? = null,
+    // 标题是否画在滑杆上方。需要把标题挪到卡外时传 false
+    showTitle: Boolean = true,
     value: Float,
     // 出厂默认值（内部值）：弹窗里的「默认值」文案和「重置」按钮都用它
     defaultValue: Float,
@@ -54,7 +60,7 @@ fun SliderInputPreference(
     keyPoints: List<Float>? = null,
     magnetThreshold: Float = 0.02f,
     hapticEffect: SliderDefaults.SliderHapticEffect = SliderDefaults.DefaultHapticEffect,
-    valueText: String,
+    valueText: String? = null,
     // 对话框里显示的数值区间 与内部值不同的（比如 0..2 显示成 0..200%）自己映射
     inputRange: ClosedFloatingPointRange<Float> = valueRange,
     toInput: (Float) -> Float = { it },
@@ -88,7 +94,7 @@ fun SliderInputPreference(
             },
     ) {
         SliderPreference(
-            title = title,
+            title = if (showTitle) title else null,
             summary = summary,
             value = value,
             onValueChange = onValueChange,
@@ -105,10 +111,10 @@ fun SliderInputPreference(
         )
     }
 
-    WindowDialog(
-        show = showInput,
+    AppDialog(
+        visible = showInput,
         title = title,
-        summary = buildString {
+        message = buildString {
             // 中文单位前留一个空格 百分号这种符号直接贴数字
             val gap = if (inputUnit == "%") "" else " "
             append(t("默认值：", "Default: ")).append(fmtInput(defaultInput))
@@ -119,50 +125,88 @@ fun SliderInputPreference(
                 .append(fmtInput(inputRange.endInclusive))
             if (inputUnit.isNotBlank()) append(gap).append(inputUnit)
         },
-        maxWidth = 560.dp,
         onDismissRequest = { showInput = false },
-    ) {
-        TextField(
-            value = text,
-            onValueChange = { text = it },
-            // 标签跟着这一项的标题走 不再固定写「数值」
-            label = title,
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(20.dp))
-        Row(modifier = Modifier.fillMaxWidth()) {
+        buttons = listOf(
             // 重置只把输入框填成默认值 还得点保存才落盘 免得误触改了配置
-            TextButton(
-                text = t("重置", "Reset"),
-                onClick = { text = fmtInput(defaultInput) },
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(12.dp))
-            TextButton(
-                text = t("取消", "Cancel"),
-                onClick = { showInput = false },
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(12.dp))
-            TextButton(
-                text = t("保存", "Save"),
-                onClick = {
-                    val typed = text.trim().toFloatOrNull()
-                    if (typed == null) {
-                        // 输入框里不是数字 就别改值 让用户重新点一次
-                        showInput = false
-                        return@TextButton
-                    }
+            AppDialogButton(t("重置", "Reset"), AppDialogRole.Cancel) {
+                text = fmtInput(defaultInput)
+            },
+            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Cancel) { showInput = false },
+            AppDialogButton(t("保存", "Save")) {
+                val typed = text.trim().toFloatOrNull()
+                if (typed != null) {
                     val clamped = typed.coerceIn(inputRange.start, inputRange.endInclusive)
                     onValueChange(fromInput(clamped))
                     onValueChangeFinished()
-                    showInput = false
-                },
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.textButtonColorsPrimary(),
+                }
+                // 输入框里不是数字 就别改值 让用户重新点一次
+                showInput = false
+            },
+        ),
+    ) {
+        AppFieldGroup {
+            AppTextField(
+                value = text,
+                onValueChange = { text = it },
+                // 标签跟着这一项的标题走 不再固定写「数值」
+                label = title,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+}
+
+/**
+ * 卡片滑杆：标题、当前值、滑杆都在同一张卡里。
+ *
+ * 试过「标题在卡外、滑杆裸放」那版，一条滑杆独占一块空卡、和上下分组也不齐，
+ * 现在恢复成卡内一行：标题行右侧是当前值，下面跟滑杆。
+ */
+@Composable
+fun CardSliderPreference(
+    title: String,
+    value: Float,
+    defaultValue: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    valueText: String? = null,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    onValueChangeFinished: () -> Unit = {},
+    steps: Int = 0,
+    enabled: Boolean = true,
+    inputEnabled: Boolean = true,
+    showKeyPoints: Boolean = false,
+    keyPoints: List<Float>? = null,
+    magnetThreshold: Float = 0.02f,
+    hapticEffect: SliderDefaults.SliderHapticEffect = SliderDefaults.DefaultHapticEffect,
+    inputRange: ClosedFloatingPointRange<Float> = valueRange,
+    toInput: (Float) -> Float = { it },
+    fromInput: (Float) -> Float = { it },
+    inputUnit: String = "",
+) {
+    SectionCard(modifier) {
+        SliderInputPreference(
+            title = title,
+            summary = summary,
+            value = value,
+            defaultValue = defaultValue,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = valueRange,
+            steps = steps,
+            enabled = enabled,
+            inputEnabled = inputEnabled,
+            valueText = valueText,
+            showKeyPoints = showKeyPoints,
+            keyPoints = keyPoints,
+            magnetThreshold = magnetThreshold,
+            hapticEffect = hapticEffect,
+            inputRange = inputRange,
+            toInput = toInput,
+            fromInput = fromInput,
+            inputUnit = inputUnit,
+        )
     }
 }
 

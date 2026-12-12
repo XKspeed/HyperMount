@@ -7,8 +7,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.xkspeed.HyperMount.ui.components.SectionCard
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
+import com.xkspeed.HyperMount.ui.ios.IosGroup
+import com.xkspeed.HyperMount.ui.ios.IosPage
+import com.xkspeed.HyperMount.ui.ios.IosRow
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 
@@ -105,6 +109,35 @@ fun ThirdPartyLicensesPage(
             website = "https://github.com/ReChronoRain/HyperCeiler",
         ),
     )
+
+    if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+        IosPage(title = t("第三方许可证", "Third-party licenses"), onBack = onBack) {
+            item {
+                IosGroup(title = t("开源依赖", "Open-source dependencies")) {
+                    libraries.forEachIndexed { index, lib ->
+                        IosRow(
+                            title = lib.name,
+                            subtitle = "${lib.version} · ${lib.license}",
+                            onClick = {
+                                runCatching { uriHandler.openUri(lib.website) }
+                            },
+                            showTopSeparator = index > 0,
+                        )
+                    }
+                }
+            }
+            item {
+                IosGroup {
+                    IosRow(
+                        title = t("移植参考", "Porting notes"),
+                        onClick = onOpenPorting,
+                        showTopSeparator = false,
+                    )
+                }
+            }
+        }
+        return
+    }
 
     ScrollPage(
         title = t("第三方许可证", "Third-party licenses"),

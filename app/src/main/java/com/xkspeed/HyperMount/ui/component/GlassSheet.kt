@@ -18,10 +18,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import com.xkspeed.HyperMount.ThemeState
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
+import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import com.xkspeed.HyperMount.ui.SheetFeedback
 import com.xkspeed.HyperMount.ui.UiFeedback
 import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
@@ -63,11 +72,26 @@ fun GlassSheet(
     onDismissRequest: () -> Unit,
     title: String? = null,
     header: (@Composable () -> Unit)? = null,
+    /** iOS 风格的标题行；不传时 iOS 下用官方标题（只有一行文字） */
+    iosHeader: (@Composable () -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     scrollResetKey: Any? = null,
     bottomBar: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+        IosGlassSheet(
+            show = show,
+            onDismissRequest = onDismissRequest,
+            title = title,
+            header = iosHeader,
+            contentPadding = contentPadding,
+            scrollResetKey = scrollResetKey,
+            bottomBar = bottomBar,
+            content = content,
+        )
+        return
+    }
     // 页面级 miuix 采样源：面板玻璃材质采页面背景。调用点能读到，显式传进去，
     // 不依赖官方 renderInRootScaffold 时的 CompositionLocal 位置。
     val pageBackdrop = LocalGlassBackdrop.current
@@ -131,6 +155,90 @@ fun GlassSheet(
                         .padding(bottom = if (bottomBar != null) 76.dp else 12.dp),
                 )
             }
+        }
+    }
+}
+
+
+/**
+ * iOS 风格的底部面板：Glasmio 官方 sheet（grabber + 34dp 圆角 + 背景采样）。
+ *
+ * miuix 那套仍是 [GlassBottomSheet]（渐进模糊 + 我们的液态玻璃标题行），
+ * 两套各用各的，互不影响。
+ */
+@Composable
+private fun IosGlassSheet(
+    show: Boolean,
+    onDismissRequest: () -> Unit,
+    title: String?,
+    header: (@Composable () -> Unit)?,
+    contentPadding: PaddingValues,
+    scrollResetKey: Any?,
+    bottomBar: (@Composable () -> Unit)?,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    // 面板是独立窗口，采不到页面那层 backdrop；给一块分组底色兜底
+    val backdrop = rememberCanvasBackdrop(colors.groupedBackground)
+    val scrollState = rememberScrollState()
+    // 顶栏模糊随滚动渐显：和示例（Sheets › Sheet）一样把 topBarBlurProgress
+    // 喂给官方 sheet，滚 32dp 内从 0 到 1
+    val density = LocalDensity.current
+    val edgeProgress by remember {
+        derivedStateOf {
+            val span = with(density) { 32.dp.toPx() }
+            (scrollState.value / span).coerceIn(0f, 1f)
+        }
+    }
+
+    LaunchedEffect(show, scrollResetKey) {
+        if (show) scrollState.scrollTo(0)
+    }
+    DisposableEffect(show) {
+        if (show) UiFeedback.onSheetShown()
+        onDispose { if (show) UiFeedback.onSheetHidden() }
+    }
+
+    GlasmioBottomSheet(
+        onDismissRequest = onDismissRequest,
+        visible = show,
+        backdrop = backdrop,
+        // 两段式：先半屏，上滑再撑满（官方默认 skipPartiallyExpanded = true 只有一段）
+        skipPartiallyExpanded = false,
+        topBarBlurProgress = edgeProgress,
+        title = title ?: "",
+        // 标题行由我们自己的 iOS 版画；不传就用官方标题
+        topBar = header,
+    ) {
+        val sheetPadding = LocalGlasmioSheetContentPadding.current
+        Box(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(sheetPadding)
+                    .padding(contentPadding),
+            ) {
+                content()
+                if (bottomBar != null) Spacer(Modifier.height(76.dp))
+            }
+            if (bottomBar != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = SHEET_INSIDE_MARGIN + 12.dp)
+                        .padding(bottom = 12.dp),
+                ) {
+                    bottomBar()
+                }
+            }
+            SheetFeedback(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = SHEET_INSIDE_MARGIN + 16.dp)
+                    .padding(bottom = if (bottomBar != null) 76.dp else 12.dp),
+            )
         }
     }
 }

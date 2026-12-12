@@ -102,6 +102,17 @@ private val LargeTitleSize = 35.sp
 fun ScrollPage(
     title: String,
     modifier: Modifier = Modifier,
+    /**
+     * 是否画大标题与折叠顶栏。
+     * iOS 风格下大标题要保留（它才是顶栏的展开态），但折叠顶栏交给外层，故配合 [showTopBar]。
+     */
+    showHeader: Boolean = true,
+    /** 是否画本页的折叠顶栏。iOS 风格下传 false，由外壳顶栏接管 */
+    showTopBar: Boolean = true,
+    /** 大标题按 iOS 排版（更小的左右边距、更贴状态栏） */
+    iosTitle: Boolean = false,
+    /** 折叠进度回调：0 = 大标题完全展开，1 = 已滚出顶栏 */
+    onCollapse: ((Float) -> Unit)? = null,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
     /** 返回键图标 传 null 用 Sonify 同款实心箭头 */
@@ -155,6 +166,14 @@ fun ScrollPage(
         }
     )
     val collapse = rememberTitleCollapse(listState)
+    // 把折叠进度报给外层（iOS 顶栏用它决定标题什么时候出现）
+    if (onCollapse != null) {
+        LaunchedEffect(collapse) {
+            snapshotFlow { (1f - collapse.alpha()).coerceIn(0f, 1f) }
+                .distinctUntilChanged()
+                .collect { onCollapse(it) }
+        }
+    }
     // 状态栏高度取「忽略可见性」那一份：切多任务时系统栏隐掉 这里不能跟着变 0
     val statusBarHeight = stableStatusBarHeight()
 
@@ -180,12 +199,17 @@ fun ScrollPage(
                     .fillMaxSize()
                     .scrollEndHaptic()
                     .overScrollVertical(),
-                contentPadding = PaddingValues(top = BarHeight),
+                // 自带顶栏时只留折叠条的高度；交给外层（iOS 顶栏）时多让出状态栏
+                contentPadding = PaddingValues(
+                    top = if (showHeader) BarHeight else BarHeight + statusBarHeight,
+                ),
             ) {
-            item(key = "large-title") {
-                Column {
-                    Spacer(Modifier.height(statusBarHeight))
-                    LargeTitle(title, subtitle, collapse.alpha, subtitleExtra)
+            if (showHeader) {
+                item(key = "large-title") {
+                    Column {
+                        Spacer(Modifier.height(statusBarHeight))
+                        LargeTitle(title, subtitle, collapse.alpha, subtitleExtra, iosTitle)
+                    }
                 }
             }
             // 非官方签名：贴在内容最顶端，跟着列表一起滚（大标题之下、第一张卡片之上）
@@ -200,23 +224,25 @@ fun ScrollPage(
         }
         }
 
-        GlassTopBar(
-            title = title,
-            smallTitleText = smallTitle ?: title,
-            onTitleClick = onTitleClick,
-            onTitleLongClick = onTitleLongClick,
-            onBack = onBack,
-            backIcon = backIcon,
-            onTopAction = onTopAction,
-            topActionIcon = topActionIcon,
-            topActionDescription = topActionDescription,
-            topActionIconSize = topActionIconSize,
-            topActionIconOffset = topActionIconOffset,
-            actions = actions,
-            backdrop = backdrop,
-            barVisible = collapse.bar,
-            smallTitleVisible = collapse.small,
-        )
+        if (showHeader && showTopBar) {
+            GlassTopBar(
+                title = title,
+                smallTitleText = smallTitle ?: title,
+                onTitleClick = onTitleClick,
+                onTitleLongClick = onTitleLongClick,
+                onBack = onBack,
+                backIcon = backIcon,
+                onTopAction = onTopAction,
+                topActionIcon = topActionIcon,
+                topActionDescription = topActionDescription,
+                topActionIconSize = topActionIconSize,
+                topActionIconOffset = topActionIconOffset,
+                actions = actions,
+                backdrop = backdrop,
+                barVisible = collapse.bar,
+                smallTitleVisible = collapse.small,
+            )
+        }
 
         overlay(backdrop)
         }
@@ -230,20 +256,21 @@ private fun LargeTitle(
     subtitle: String?,
     alpha: () -> Float,
     subtitleExtra: @Composable RowScope.() -> Unit = {},
+    iosTitle: Boolean = false,
 ) {
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .padding(top = 8.dp, bottom = 12.dp)
+            .padding(horizontal = if (iosTitle) 16.dp else 20.dp)
+            .padding(top = if (iosTitle) 4.dp else 8.dp, bottom = if (iosTitle) 8.dp else 12.dp)
             // 透明度在绘制期读 滚动时不重组
             .graphicsLayer { this.alpha = alpha() },
     ) {
         Text(
             text = title,
-            fontSize = LargeTitleSize,
+            fontSize = if (iosTitle) 34.sp else LargeTitleSize,
             fontWeight = FontWeight.Bold,
-            lineHeight = 40.sp,
+            lineHeight = if (iosTitle) 41.sp else 40.sp,
             color = MiuixTheme.colorScheme.onBackground,
         )
         if (subtitle != null) {

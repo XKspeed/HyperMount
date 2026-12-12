@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.core.AppLog
 import com.xkspeed.HyperMount.core.LogLevel
 import com.xkspeed.HyperMount.i18n.t
@@ -17,6 +18,7 @@ import com.xkspeed.HyperMount.ui.components.LiquidSelectHost
 import com.xkspeed.HyperMount.ui.components.LiquidSelectPreference
 import com.xkspeed.HyperMount.ui.components.SectionCard
 import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
+import com.xkspeed.HyperMount.ui.ios.IosDebugPage
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -36,7 +38,17 @@ fun DebugPage(
     onBack: () -> Unit,
     onOpenOobe: () -> Unit,
     onOpenAppLog: () -> Unit,
+    onOpenComponents: () -> Unit,
 ) {
+    if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+        IosDebugPage(
+            onBack = onBack,
+            onOpenOobe = onOpenOobe,
+            onOpenAppLog = onOpenAppLog,
+            onOpenComponents = onOpenComponents,
+        )
+        return
+    }
     val context = LocalContext.current
     val select = rememberLiquidSelectState()
 
@@ -82,6 +94,17 @@ fun DebugPage(
                 ArrowPreference(
                     title = t("进入 OOBE", "Open OOBE"),
                     onClick = onOpenOobe,
+                )
+            }
+        }
+
+        item { SmallTitle(t("组件", "Components")) }
+        item {
+            SectionCard {
+                // 只做预览：这几类组件先看观感，定了再往正式页面里铺
+                ArrowPreference(
+                    title = t("基础组件预览", "Component preview"),
+                    onClick = onOpenComponents,
                 )
             }
         }

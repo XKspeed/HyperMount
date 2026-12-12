@@ -605,14 +605,50 @@ object Module {
     }
 
     /**
+     * 运行流水抄进 app.log 的游标：记住上次已写进去的最后一行原文。
+     *
+     * `action.out` 在模块侧，App 只能经 `hm ctl output` 取回尾部文本
+     * （没有像组件页 runLog() 那样的本地文件，没法按字节 drain），
+     * 所以按行去重：每次只追加游标之后的新行，避免每轮把整段重写一遍。
+     * 新一轮开始时调 [resetTailLogCursor] 清掉游标。
+     */
+    private var loggedTailLine: String? = null
+
+    /** 新一轮测试开始时重置运行流水的抄写游标 */
+    fun resetTailLogCursor() {
+        loggedTailLine = null
+    }
+
+    /** 把 tail 文本里还没写进 app.log 的新行抄进去（INFO 级，默认可见） */
+    private fun drainTailToAppLog(text: String) {
+        if (text.isBlank()) return
+        val lines = text.lines()
+        if (lines.isEmpty()) return
+        val cursor = loggedTailLine
+        val newLines = if (cursor == null) {
+            lines
+        } else {
+            val idx = lines.lastIndexOf(cursor)
+            if (idx < 0) lines else lines.drop(idx + 1)
+        }
+        if (newLines.isNotEmpty()) {
+            AppLog.i("运行流水", newLines.joinToString("\n"))
+        }
+        loggedTailLine = lines.lastOrNull()
+    }
+
+    /**
      * 运行流水：只读 action.sh 自己的 stdout（`action.out`）
      *
      * 不要拿日志目录里最新的 `*.log`：那是 logcat 抓下来的崩溃堆栈，
      * 当成运行输出显示会把「跑到哪一步」冲掉，翻半天找不到流程走到哪。
+     * 顺带把新行抄进 app.log，方便不截图直接从应用日志取现场数据。
      */
     suspend fun tailLog(lines: Int = 400): String = withContext(Dispatchers.IO) {
         // 走日志专用 shell：业务命令（复制 apk、装组件）占着默认会话时 这里也能刷
-        Root.execLog("${Root.q(Root.HM)} ctl output $lines")
+        val text = Root.execLog("${Root.q(Root.HM)} ctl output $lines")
+        drainTailToAppLog(text)
+        text
     }
 
     fun fmtSize(bytes: Long): String = when {

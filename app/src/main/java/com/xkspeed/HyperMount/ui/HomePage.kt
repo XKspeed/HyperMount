@@ -9,6 +9,8 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.core.RepeatMode
@@ -40,6 +42,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -79,7 +82,9 @@ import com.xkspeed.HyperMount.core.Root
 import com.xkspeed.HyperMount.core.Snapshots
 import com.xkspeed.HyperMount.core.SystemVersion
 import com.xkspeed.HyperMount.core.UpdateInfo
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
+import io.github.neoruaa.glasmio.core.LocalGlassColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -89,10 +94,16 @@ import com.xkspeed.HyperMount.ui.component.glass.InteractiveHighlight
 import com.xkspeed.HyperMount.ui.component.glass.LiquidGlassPill
 import com.xkspeed.HyperMount.ui.component.glass.RebootIcon
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
+import com.xkspeed.HyperMount.ui.ios.AppDialog
+import com.xkspeed.HyperMount.ui.ios.AppDialogButton
+import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.ui.components.BottomActions
 import com.xkspeed.HyperMount.ui.components.InfoRow
 import com.xkspeed.HyperMount.ui.components.locateHighlight
 import com.xkspeed.HyperMount.ui.components.SectionCard
+import com.xkspeed.HyperMount.ui.ios.IosGroup
+import com.xkspeed.HyperMount.ui.ios.IosRow
+import com.xkspeed.HyperMount.ui.ios.IosValueRow
 import com.xkspeed.HyperMount.ui.components.StatusDot
 import com.xkspeed.HyperMount.ui.util.LocalIsWideScreen
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
@@ -103,6 +114,7 @@ import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -129,6 +141,14 @@ private val UpdateGreen = Color(0xFF2E7D32)
 @Composable
 fun HomePage(
     padding: PaddingValues,
+    /** iOS 风格下折叠顶栏由外层接管；大标题仍保留，它是顶栏的展开态 */
+    showTopBar: Boolean = true,
+    /** 大标题按 iOS 排版 */
+    iosTitle: Boolean = false,
+    /** 折叠进度：0 = 大标题展开，1 = 已滚出顶栏 */
+    onCollapse: ((Float) -> Unit)? = null,
+    /** 外层 iOS 底栏要跟着这一页的滚动折叠/展开，所以列表状态由 MainScaffold 持有 */
+    listState: LazyListState = rememberLazyListState(),
     state: ModuleState,
     stateLoaded: Boolean,
     rootOk: Boolean?,
@@ -176,7 +196,6 @@ fun HomePage(
     var showSnapshots by remember { mutableStateOf(false) }
     val isWideScreen = LocalIsWideScreen.current
     val scrollBehavior = MiuixScrollBehavior()
-    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
     // 拦截提示把用户带回来时：滚到文件卡再点亮
@@ -213,6 +232,8 @@ fun HomePage(
             // 新的一轮：先把上一轮留下的输出清掉，避免开场闪一下旧日志
             if (hasRun) HomeUiState.logLines = emptyList()
             HomeUiState.hasRun = true
+            // 抄进 app.log 的游标也跟着重置，别把上一轮的尾巴当成已写
+            Module.resetTailLogCursor()
             // 输出不再增长就慢慢看，守护静静待着时不必每 1.5 秒问一次
             var lastLen = -1
             var idle = 0
@@ -251,8 +272,12 @@ fun HomePage(
         label = "logArea",
     )
 
+    val iosStyle = ThemeState.uiStyle == ThemeState.UI_STYLE_IOS
     ScrollPage(
         title = t("系统界面", "System UI"),
+        showTopBar = showTopBar,
+        iosTitle = iosTitle,
+        onCollapse = onCollapse,
         // 定位请求要滚动这一份才有效
         listState = listState,
         // 顶栏只留模块版本：前面那半句「救砖与界面替换」是这个页面的功能说明
@@ -355,7 +380,15 @@ fun HomePage(
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            // iOS 分组卡按 16dp 贴边，这张共用卡跟着走，左右才不差一截
+                            .padding(horizontal = if (iosStyle) 16.dp else 12.dp, vertical = 4.dp),
+                        // iOS 下用 Glasmio 的卡片底色：这块里就是实时代码（日志）区，
+                        // 不跟着 iOS 会是一块 miuix 灰，和上下分组卡两种颜色
+                        colors = if (iosStyle) {
+                            CardDefaults.defaultColors(color = LocalGlassColors.current.elevatedBackground)
+                        } else {
+                            CardDefaults.defaultColors()
+                        },
                     ) {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -427,11 +460,20 @@ fun HomePage(
                     }
                 }
 
-                if (rootOk == false) {
-                    item {
+                item {
+                    AnimatedVisibility(
+                        visible = rootOk == false,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
                         Card(
                             modifier = Modifier.fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .padding(horizontal = if (iosStyle) 16.dp else 12.dp, vertical = 4.dp),
+                            colors = if (iosStyle) {
+                                CardDefaults.defaultColors(color = LocalGlassColors.current.elevatedBackground)
+                            } else {
+                                CardDefaults.defaultColors()
+                            },
                         ) {
                             Column(Modifier.padding(16.dp)) {
                                 Text(
@@ -451,6 +493,73 @@ fun HomePage(
                     }
                 }
 
+                if (iosStyle) {
+                    item {
+                        IosGroup(title = t("文件", "Files")) {
+                            IosRow(
+                                title = t("救砖界面", "Rescue build"),
+                                subtitle = if (state.rescueReady) "MiuiSystemUI.apk" else null,
+                                onClick = { if (!blockIfUnverified()) onPickRescue() },
+                                showTopSeparator = false,
+                            )
+                            IosRow(
+                                title = t("待测界面", "Test build"),
+                                subtitle = if (state.targetPath.isNotBlank()) {
+                                    state.targetPath.substringAfterLast('/')
+                                } else {
+                                    null
+                                },
+                                onClick = { if (!blockIfUnverified()) onPickTarget() },
+                            )
+                            IosRow(
+                                title = t("界面快照", "Interface snapshots"),
+                                onClick = { if (!blockIfUnverified()) showSnapshots = true },
+                            )
+                            IosRow(
+                                title = t("保存为挂载模块", "Save as mount module"),
+                                onClick = { if (!blockIfUnverified()) onExportModule() },
+                            )
+                        }
+                    }
+                    val sysBuildIos = SystemVersion.build
+                    item {
+                        AnimatedVisibility(
+                            visible = state.model.isNotBlank() || sysBuildIos.isNotBlank() || state.androidVer.isNotBlank(),
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            IosGroup(title = t("设备", "Device")) {
+                                val sysVerIos = sysBuildIos.ifBlank { state.androidVer }
+                                AnimatedVisibility(
+                                    visible = sysVerIos.isNotBlank(),
+                                    enter = fadeIn() + expandVertically(),
+                                    exit = fadeOut() + shrinkVertically(),
+                                ) {
+                                    IosValueRow(
+                                        title = t("系统", "OS"),
+                                        value = sysVerIos,
+                                        showTopSeparator = false,
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = state.model.isNotBlank(),
+                                    enter = fadeIn() + expandVertically(),
+                                    exit = fadeOut() + shrinkVertically(),
+                                ) {
+                                    IosValueRow(title = t("机型", "Model"), value = state.model)
+                                }
+                                IosValueRow(
+                                    title = t("音量键", "Volume keys"),
+                                    value = when {
+                                        UiConfigState.needsVolumeRecheck() -> t("校验已过时", "Outdated")
+                                        state.volumeAssessed -> t("已校验完成", "Verified")
+                                        else -> t("未校验", "Not verified")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
                 // ---- 文件 ----
                 item { SmallTitle(t("文件", "Files")) }
                 item {
@@ -510,82 +619,55 @@ fun HomePage(
                         }
                     }
                 }
+                }
     }
 
     // 音量键没校验过：开测前拦一道 左右两个出口
-    if (showVolumeGate) {
-        WindowDialog(
-            show = true,
-            title = if (volumeGateStale) t("音量键校验已过时", "Volume key check outdated")
-            else t("未完成音量键校验", "Volume key check not done"),
-            summary = if (volumeGateStale)
-                t("系统版本已变化，请重新校验音量键", "System version changed — verify the volume keys again")
-            else null,
-            maxWidth = 560.dp,
-            onDismissRequest = { showVolumeGate = false },
-        ) {
-            Row(modifier = Modifier.fillMaxWidth()) {
-                TextButton(
-                    text = t("暂不前往", "Not now"),
-                    onClick = { showVolumeGate = false },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(20.dp))
-                TextButton(
-                    text = t("前往校验", "Check now"),
-                    onClick = {
-                        showVolumeGate = false
-                        onOpenVolumeCheck()
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
-        }
-    }
+    AppDialog(
+        visible = showVolumeGate,
+        title = if (volumeGateStale) t("音量键校验已过时", "Volume key check outdated")
+        else t("未完成音量键校验", "Volume key check not done"),
+        message = if (volumeGateStale)
+            t("系统版本已变化，请重新校验音量键", "System version changed — verify the volume keys again")
+        else null,
+        onDismissRequest = { showVolumeGate = false },
+        buttons = listOf(
+            AppDialogButton(t("暂不前往", "Not now"), AppDialogRole.Cancel) { showVolumeGate = false },
+            AppDialogButton(t("前往校验", "Check now")) {
+                showVolumeGate = false
+                onOpenVolumeCheck()
+            },
+        ),
+    )
 
     // 开始前二次确认：确认完立刻把待测界面换进模块目录 不再等
-    if (showStartConfirm) {
-        WindowDialog(
-            show = true,
-            title = t("开始测试", "Start test"),
-            summary = t("确认后立即替换界面", "The build is swapped in right after you confirm"),
-            maxWidth = 560.dp,
-            onDismissRequest = { showStartConfirm = false },
-        ) {
-            Text(
-                state.targetPath.substringAfterLast('/'),
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                style = MiuixTheme.textStyles.subtitle,
-            )
-            Spacer(Modifier.height(20.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
-                TextButton(
-                    text = t("取消", "Cancel"),
-                    onClick = { showStartConfirm = false },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(20.dp))
-                TextButton(
-                    text = t("继续", "Continue"),
-                    onClick = {
-                        // 确认这会儿配置也可能被清空：开跑前再核一次
-                        if (state.logDir.isBlank()) {
-                            scope.launch {
-                                if (UiFeedback.show(t("未指定日志目录，去设置里选一个", "No log directory set — choose one in Settings"), t("去设置", "Settings"))) {
-                                    Locate.request(LocateTarget.LOG_DIR)
-                                }
-                            }
-                            return@TextButton
+    AppDialog(
+        visible = showStartConfirm,
+        title = t("开始测试", "Start test"),
+        message = t("确认后立即替换界面", "The build is swapped in right after you confirm"),
+        onDismissRequest = { showStartConfirm = false },
+        buttons = listOf(
+            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Cancel) { showStartConfirm = false },
+            AppDialogButton(t("继续", "Continue")) {
+                // 确认这会儿配置也可能被清空：开跑前再核一次
+                if (state.logDir.isBlank()) {
+                    scope.launch {
+                        if (UiFeedback.show(t("未指定日志目录，去设置里选一个", "No log directory set — choose one in Settings"), t("去设置", "Settings"))) {
+                            Locate.request(LocateTarget.LOG_DIR)
                         }
-                        showStartConfirm = false
-                        onStart()
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
-        }
+                    }
+                } else {
+                    showStartConfirm = false
+                    onStart()
+                }
+            },
+        ),
+    ) {
+        Text(
+            state.targetPath.substringAfterLast('/'),
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            style = MiuixTheme.textStyles.subtitle,
+        )
     }
 
     SnapshotSheet(

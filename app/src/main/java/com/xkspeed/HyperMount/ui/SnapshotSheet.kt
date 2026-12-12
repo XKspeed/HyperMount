@@ -13,6 +13,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -52,6 +53,10 @@ import com.xkspeed.HyperMount.core.Snapshots
 import com.xkspeed.HyperMount.i18n.t
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.xkspeed.HyperMount.ui.component.GlassSheet
+import com.xkspeed.HyperMount.ui.ios.AppDialog
+import com.xkspeed.HyperMount.ui.ios.IosSheetHeader
+import com.xkspeed.HyperMount.ui.ios.AppDialogButton
+import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.ui.component.GlassSheetHeader
 import com.xkspeed.HyperMount.ui.component.rememberSheetBackdrop
 import kotlinx.coroutines.CoroutineScope
@@ -320,6 +325,25 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 18.dp),
         scrollResetKey = view,
         bottomBar = multiBar.takeIf { multiSelect && view == SnapshotSheetView.List },
+        iosHeader = {
+            // iOS：只留标题 + 「＋」（记录快照）+ 右上角的叉。
+            // 搜索与长按加号那套入口都收掉；进多选改成在列表里长按任意一条。
+            IosSheetHeader(
+                title = title,
+                leadingIcon = symbolPainter(MiuixIcons.Symbol.Add),
+                leadingDescription = if (capturing) {
+                    t("正在复制…", "Copying…")
+                } else {
+                    t("记录当前快照", "Snapshot")
+                },
+                onLeading = if (multiSelect) null else capture,
+                // 多选态没有「取消多选」入口了：关面板时一并退出，避免下次打开还停在多选
+                onClose = {
+                    exitMultiSelect()
+                    onDismiss()
+                },
+            )
+        },
         header = {
             GlassSheetHeader(
                 title = title,
@@ -386,25 +410,32 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                         multiSelect = multiSelect,
                         checked = snap.id in selected,
                         order = selected.indexOf(snap.id).let { if (it >= 0) it + 1 else 0 },
-                    ) {
-                        if (multiSelect) {
-                            toggleSelect(snap)
-                        } else {
-                            detail = snap
-                            view = SnapshotSheetView.Detail
-                        }
-                    }
+                        onClick = {
+                            if (multiSelect) {
+                                toggleSelect(snap)
+                            } else {
+                                detail = snap
+                                view = SnapshotSheetView.Detail
+                            }
+                        },
+                        onLongClick = {
+                            if (!multiSelect) {
+                                enterMultiSelect()
+                                // 长按进来的那条顺手选中，符合 iOS 的编辑模式习惯
+                                toggleSelect(snap)
+                            }
+                        },
+                    )
                 }
             }
         }
     }
 
-    // 单条详情 / 重命名 / 删除 / 批量重命名：盖在列表面板之上的 wide dialog
+    // 单条详情 / 重命名 / 删除 / 批量重命名：iOS 下居中弹窗，miuix 下仍是宽对话框
     val dialogVisible = show && view != SnapshotSheetView.List
-    WindowDialog(
-        show = dialogVisible,
+    AppDialog(
+        visible = dialogVisible,
         title = title,
-        maxWidth = 560.dp,
         onDismissRequest = {
             view = SnapshotSheetView.List
             detail = null
@@ -638,16 +669,26 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
     }
 
     // 批量导出进度：盖在列表面板之上的独立对话框，导出中只能走「取消」或「后台运行」
-    WindowDialog(
-        show = exporting,
+    AppDialog(
+        visible = exporting,
         title = t("打包中", "Packing"),
-        maxWidth = 320.dp,
         onDismissRequest = {
             // 点外面 / 返回键当作取消：真中断并关弹窗
             cancelRequested.set(true)
             exportJob?.cancel()
             exporting = false
         },
+        buttons = listOf(
+            AppDialogButton(t("后台运行", "Run in background"), AppDialogRole.Cancel) {
+                background = true
+                exporting = false // job 继续跑，完成后走底部提示
+            },
+            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Destructive) {
+                cancelRequested.set(true)
+                exportJob?.cancel()
+                exporting = false
+            },
+        ),
     ) {
         DisposableEffect(exporting) {
             if (exporting) UiFeedback.onSheetShown()
@@ -666,33 +707,6 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                 color = MiuixTheme.colorScheme.onSurface,
                 style = MiuixTheme.textStyles.main,
             )
-            Spacer(Modifier.height(24.dp))
-            Row(Modifier.fillMaxWidth()) {
-                TextButton(
-                    text = t("后台运行", "Run in background"),
-                    onClick = {
-                        background = true
-                        exporting = false // job 继续跑，完成后走底部提示
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(12.dp))
-                TextButton(
-                    text = t("取消", "Cancel"),
-                    onClick = {
-                        cancelRequested.set(true)
-                        exportJob?.cancel()
-                        exporting = false
-                    },
-                    modifier = Modifier.weight(1f),
-                    // 红色文字、透明底：跟删除类文字按钮一个口径
-                    colors = ButtonDefaults.textButtonColors(
-                        color = Color.Transparent,
-                        textColor = MiuixTheme.colorScheme.error,
-                        disabledColor = Color.Transparent,
-                    ),
-                )
-            }
         }
     }
 }
@@ -766,12 +780,14 @@ private fun SnapshotRow(
     checked: Boolean = false,
     order: Int = 0,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(g2Shape(14.dp))
-            .clickable(onClick = onClick)
+            // 长按任意一条进多选：原来挂在标题行加号上，那个入口已经收掉
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 4.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -52,13 +52,23 @@ import com.xkspeed.HyperMount.core.DaemonStatus
 import com.xkspeed.HyperMount.core.Module
 import com.xkspeed.HyperMount.core.ModuleState
 import com.xkspeed.HyperMount.core.WatchStatus
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
 import com.xkspeed.HyperMount.ui.components.LiquidSelectHost
 import com.xkspeed.HyperMount.ui.components.LiquidSelectPreference
 import com.xkspeed.HyperMount.ui.components.SectionCard
+import com.xkspeed.HyperMount.ui.ios.AppDialog
+import com.xkspeed.HyperMount.ui.ios.AppDialogButton
+import com.xkspeed.HyperMount.ui.ios.AppDialogRole
+import com.xkspeed.HyperMount.ui.ios.IosGroup
+import com.xkspeed.HyperMount.ui.ios.IosMenuRow
+import com.xkspeed.HyperMount.ui.ios.IosPage
+import com.xkspeed.HyperMount.ui.ios.IosRow
+import com.xkspeed.HyperMount.ui.ios.IosSliderRow
+import com.xkspeed.HyperMount.ui.ios.IosSwitchRow
 import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
-import com.xkspeed.HyperMount.ui.components.SliderInputPreference
+import com.xkspeed.HyperMount.ui.components.CardSliderPreference
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -309,6 +319,207 @@ fun InterfaceSettingsPage(
             // 已经屏蔽系统救援时别覆盖 999999，否则等于把屏蔽悄悄关掉
             value >= 2 && !rescueOff -> onSetCrashLimit(CRASH_LIMIT_MANUAL)
         }
+    }
+
+    if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+        // iOS：三大块改用分组列表；原来带节点刻度的自绘时长滑条
+        // 换成标准 iOS 滑杆，当前值走右上角文案
+        IosPage(title = t("配置", "Config"), onBack = onBack) {
+            item {
+                IosGroup(title = t("运行", "Run")) {
+                    IosMenuRow(
+                        title = t("运行模式", "Run mode"),
+                        subtitle = modeSummaries()[modeIndex],
+                        options = modeLabels(),
+                        selectedIndex = modeIndex,
+                        onSelectedIndexChange = { applyMode(it) },
+                        showTopSeparator = false,
+                    )
+                    // 条件行统一走 AnimatedVisibility：切换运行模式时淡入 + 展开，
+                    // 不再硬蹦出来
+                    AnimatedVisibility(
+                        visible = modeIndex >= 1,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        IosSwitchRow(
+                            title = t("开机记录日志", "Log at boot"),
+                            checked = bootLog,
+                            onCheckedChange = {
+                                bootLog = it
+                                onSetConf("BOOT_LOG", if (it) "1" else "0")
+                            },
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = bootWatchReady,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        IosSwitchRow(
+                            title = t("开机启动全局救砖", "Start rescue at boot"),
+                            subtitle = t("开机稳定后自动开始守护 不限制时长", "Starts the daemon once boot settles, no time limit"),
+                            checked = bootWatch,
+                            onCheckedChange = {
+                                bootWatch = it
+                                onSetConf("BOOT_WATCH", if (it) "1" else "0")
+                            },
+                        )
+                    }
+                }
+            }
+            item {
+                AnimatedVisibility(
+                    visible = modeIndex >= 2,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    // 四个卡合成一张：开关跟上，三个滑杆都在同一张卡里，
+                    // 滑杆行传 grouped = false（不再各自套卡），分隔线自己补
+                    IosGroup(title = t("全局常驻救砖", "Always-on rescue")) {
+                        IosSwitchRow(
+                            title = t("全局守护", "Global daemon"),
+                            checked = status.running,
+                            onCheckedChange = { toggleWatch(it) },
+                            showTopSeparator = false,
+                        )
+                        AnimatedVisibility(
+                            visible = status.running,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            IosSwitchRow(
+                                title = t("每次SystemUI重启都记录日志", "Log on every SystemUI restart"),
+                                checked = restartLog,
+                                onCheckedChange = {
+                                    restartLog = it
+                                    onSetConf("RESTART_LOG", if (it) "1" else "0")
+                                },
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = loaded && status.supported && !status.running,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            IosSliderRow(
+                                title = t("守护时长", "Watch duration"),
+                                value = durationMin,
+                                onValueChange = {
+                                    dragging = true
+                                    durationMin = snapWatch(it)
+                                },
+                                onValueChangeFinished = {
+                                    dragging = false
+                                    persistDuration()
+                                },
+                                valueRange = WATCH_MIN_MIN..WATCH_UNLIMITED_MIN,
+                                valueText = watchLabel(durationMin),
+                                grouped = false,
+                            )
+                        }
+                        IosSliderRow(
+                            title = t("监控时长", "Watch window"),
+                            value = watchWindow,
+                            onValueChange = { watchWindow = it },
+                            onValueChangeFinished = {
+                                val v = watchWindow.roundToInt().coerceIn(5, 60)
+                                watchWindow = v.toFloat()
+                                onSetConf("WATCH_WINDOW", v.toString())
+                            },
+                            valueRange = 5f..60f,
+                            valueText = t("最近 ${watchWindow.roundToInt()} 秒", "Last ${watchWindow.roundToInt()} s"),
+                            grouped = false,
+                        )
+                        IosSliderRow(
+                            title = t("崩溃次数", "Restart count"),
+                            value = watchCount,
+                            onValueChange = { watchCount = it },
+                            onValueChangeFinished = {
+                                val v = watchCount.roundToInt().coerceIn(2, 5)
+                                watchCount = v.toFloat()
+                                onSetConf("WATCH_COUNT", v.toString())
+                            },
+                            valueRange = 2f..5f,
+                            valueText = t("${watchCount.roundToInt()} 次", "${watchCount.roundToInt()} times"),
+                            grouped = false,
+                        )
+                    }
+                }
+                }
+                item {
+                    AnimatedVisibility(
+                        visible = modeIndex >= 2,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                    IosGroup(title = t("救砖逻辑", "Rescue logic")) {
+                        IosRow(
+                            title = t("音量键校验", "Volume key check"),
+                            subtitle = when {
+                                UiConfigState.needsVolumeRecheck() ->
+                                    t("校验已过时 · 系统版本变了，建议重新校验", "Outdated · system version changed, verify again")
+                                state.volumeAssessed -> t("已校验完成", "Verified")
+                                else -> t("未校验 · 救砖时音量键可能没反应", "Not verified · volume keys may not respond during rescue")
+                            },
+                            onClick = onOpenVolumeCheck,
+                            showTopSeparator = false,
+                        )
+                        IosSwitchRow(
+                            title = t("增强救砖", "Enhanced rescue"),
+                            subtitle = t("崩溃达到阈值自动替换 SystemUI", "Swaps SystemUI automatically once crashes hit the threshold"),
+                            checked = enhanced,
+                            onCheckedChange = { on ->
+                                if (on) {
+                                    askEnhance = true
+                                } else {
+                                    enhanced = false
+                                    modeIndex = 2
+                                    onSetConf("LOG_MODE", "2")
+                                    if (!rescueOff) onSetCrashLimit(CRASH_LIMIT_MANUAL)
+                                }
+                            },
+                        )
+                        AnimatedVisibility(
+                            visible = !enhanced,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            IosSwitchRow(
+                                title = t("屏蔽系统救援", "System rescue override"),
+                                checked = enhanced || rescueOff,
+                                onCheckedChange = { on ->
+                                    if (!enhanced) {
+                                        rescueOff = on
+                                        onRescueToggle(on)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                }
+                item {
+                    AnimatedVisibility(
+                        visible = enhanced,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        IosSliderRow(
+                            title = t("崩溃阈值", "Crash threshold"),
+                            summary = t("累计多少条 fatal 日志后自动救砖", "How many fatal log entries trigger rescue"),
+                            value = fatalThreshold,
+                            onValueChange = { fatalThreshold = it },
+                            onValueChangeFinished = {
+                                onSetConf("FATAL_THRESHOLD", fatalThreshold.roundToInt().toString())
+                            },
+                            valueRange = 1f..10f,
+                            valueText = t("${fatalThreshold.roundToInt()} 次", "${fatalThreshold.roundToInt()} entries"),
+                        )
+                    }
+                }
+            }
+        return
     }
 
     ScrollPage(
@@ -583,45 +794,42 @@ fun InterfaceSettingsPage(
                                     )
                                 }
 
-                                // 两条滑条都按无极档走：拖动时值是浮点，松手才吸到最近的整数。
-                                // 外层 Column 已经给了 16dp，insideMargin 再收掉水平方向，否则双倍内缩。
-                                SliderInputPreference(
-                                    title = t("监控时长", "Watch window"),
-                                    value = watchWindow,
-                                    defaultValue = 30f,
-                                    onValueChange = { watchWindow = it },
-                                    onValueChangeFinished = {
-                                        val v = watchWindow.roundToInt().coerceIn(5, 60)
-                                        watchWindow = v.toFloat()
-                                        onSetConf("WATCH_WINDOW", v.toString())
-                                    },
-                                    valueRange = 5f..60f,
-                                    // 不设档位：5~60 秒之间连续拖，松手吸附到整秒
-                                    steps = 0,
-                                    valueText = t("最近 ${watchWindow.roundToInt()} 秒", "Last ${watchWindow.roundToInt()} s"),
-                                    inputRange = 5f..60f,
-                                    inputUnit = t("秒", "s"),
-                                    insideMargin = PaddingValues(top = 8.dp, bottom = 6.dp),
-                                )
-                                SliderInputPreference(
-                                    title = t("崩溃次数", "Restart count"),
-                                    value = watchCount,
-                                    defaultValue = 3f,
-                                    onValueChange = { watchCount = it },
-                                    onValueChangeFinished = {
-                                        val v = watchCount.roundToInt().coerceIn(2, 5)
-                                        watchCount = v.toFloat()
-                                        onSetConf("WATCH_COUNT", v.toString())
-                                    },
-                                    valueRange = 2f..5f,
-                                    steps = 0,
-                                    valueText = t("${watchCount.roundToInt()} 次", "${watchCount.roundToInt()} times"),
-                                    inputRange = 2f..5f,
-                                    inputUnit = t("次", "times"),
-                                    insideMargin = PaddingValues(top = 14.dp, bottom = 8.dp),
-                                )
                             }
                         }
+                        // 两条滑杆移出卡片：标题在卡外、滑杆不再包卡片底
+                        CardSliderPreference(
+                            title = t("监控时长", "Watch window"),
+                            value = watchWindow,
+                            defaultValue = 30f,
+                            onValueChange = { watchWindow = it },
+                            onValueChangeFinished = {
+                                val v = watchWindow.roundToInt().coerceIn(5, 60)
+                                watchWindow = v.toFloat()
+                                onSetConf("WATCH_WINDOW", v.toString())
+                            },
+                            valueRange = 5f..60f,
+                            // 不设档位：5~60 秒之间连续拖，松手吸附到整秒
+                            steps = 0,
+                            valueText = t("最近 ${watchWindow.roundToInt()} 秒", "Last ${watchWindow.roundToInt()} s"),
+                            inputRange = 5f..60f,
+                            inputUnit = t("秒", "s"),
+                        )
+                        CardSliderPreference(
+                            title = t("崩溃次数", "Restart count"),
+                            value = watchCount,
+                            defaultValue = 3f,
+                            onValueChange = { watchCount = it },
+                            onValueChangeFinished = {
+                                val v = watchCount.roundToInt().coerceIn(2, 5)
+                                watchCount = v.toFloat()
+                                onSetConf("WATCH_COUNT", v.toString())
+                            },
+                            valueRange = 2f..5f,
+                            steps = 0,
+                            valueText = t("${watchCount.roundToInt()} 次", "${watchCount.roundToInt()} times"),
+                            inputRange = 2f..5f,
+                            inputUnit = t("次", "times"),
+                        )
                     }
                 }
             }
@@ -668,31 +876,6 @@ fun InterfaceSettingsPage(
                             title = t("增强救砖", "Enhanced rescue"),
                             summary = t("崩溃达到阈值自动替换 SystemUI", "Swaps SystemUI automatically once crashes hit the threshold"),
                         )
-                        // 阈值只对增强救砖有意义：没开时整行收起，
-                        // 不摆一条拖不动的滑条（拖不动等于点了没反应）
-                        AnimatedVisibility(
-                            visible = enhanced,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically(),
-                        ) {
-                            SliderInputPreference(
-                                title = t("崩溃阈值", "Crash threshold"),
-                                summary = t("累计多少条 fatal 日志后自动救砖", "How many fatal log entries trigger rescue"),
-                                value = fatalThreshold,
-                                defaultValue = 3f,
-                                onValueChange = { fatalThreshold = it },
-                                onValueChangeFinished = {
-                                    onSetConf(
-                                        "FATAL_THRESHOLD",
-                                        fatalThreshold.roundToInt().toString(),
-                                    )
-                                },
-                                valueRange = 1f..10f,
-                                steps = 8,
-                                valueText = t("${fatalThreshold.roundToInt()} 次", "${fatalThreshold.roundToInt()} entries"),
-                                inputUnit = t("次", "entries"),
-                            )
-                        }
                         // 增强救砖和屏蔽系统救援绑死：开了增强就必须屏蔽
                         // 否则系统先崩到上限 自动救砖还没轮到就已经把界面收了
                         // 开着增强时这一行整条收起（不置灰）：它本来就恒为开，摆着只会让人想点
@@ -716,53 +899,63 @@ fun InterfaceSettingsPage(
                             )
                         }
                     }
+                    // 阈值只对增强救砖有意义：没开时整行收起
+                    AnimatedVisibility(
+                        visible = enhanced,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        CardSliderPreference(
+                            title = t("崩溃阈值", "Crash threshold"),
+                            summary = t("累计多少条 fatal 日志后自动救砖", "How many fatal log entries trigger rescue"),
+                            value = fatalThreshold,
+                            defaultValue = 3f,
+                            onValueChange = { fatalThreshold = it },
+                            onValueChangeFinished = {
+                                onSetConf(
+                                    "FATAL_THRESHOLD",
+                                    fatalThreshold.roundToInt().toString(),
+                                )
+                            },
+                            valueRange = 1f..10f,
+                            steps = 8,
+                            valueText = t("${fatalThreshold.roundToInt()} 次", "${fatalThreshold.roundToInt()} entries"),
+                            inputUnit = t("次", "entries"),
+                        )
+                    }
                 }
             }
         }
     }
 
     // 增强救砖的警告：和设置页以前那句一样 安全性未知必须确认
-    if (askEnhance) {
-        WindowDialog(
-            show = askEnhance,
-            title = t("警告", "Warning"),
-            summary = t("该功能安全性未知 谨慎开启", "Safety of this feature is unknown — enable with care"),
-            maxWidth = 560.dp,
-            onDismissRequest = { askEnhance = false },
-        ) {
-            Text(
-                t(
-                    "开启后崩溃次数达到阈值会自动替换 SystemUI 不需要按音量键\n" +
-                        "替换失败可能导致无法开机 建议先确认救援 APK 可用",
-                    "Once on, SystemUI is swapped automatically when crashes hit the threshold — no volume keys needed\n" +
-                        "A failed swap can leave the phone unbootable; verify the rescue apk works first",
-                ),
-                color = MiuixTheme.colorScheme.onSurface,
-                style = MiuixTheme.textStyles.subtitle,
-            )
-            Spacer(Modifier.height(20.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
-                TextButton(
-                    text = t("取消", "Cancel"),
-                    onClick = { askEnhance = false },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(20.dp))
-                TextButton(
-                    text = t("继续开启", "Turn on"),
-                    onClick = {
-                        askEnhance = false
-                        enhanced = true
-                        modeIndex = 2
-                        rescueOff = true
-                        onSetConf("LOG_MODE", "3")
-                        onRescueToggle(true)
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
-        }
+    AppDialog(
+        visible = askEnhance,
+        title = t("警告", "Warning"),
+        message = t("该功能安全性未知 谨慎开启", "Safety of this feature is unknown — enable with care"),
+        onDismissRequest = { askEnhance = false },
+        buttons = listOf(
+            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Cancel) { askEnhance = false },
+            AppDialogButton(t("继续开启", "Turn on")) {
+                askEnhance = false
+                enhanced = true
+                modeIndex = 2
+                rescueOff = true
+                onSetConf("LOG_MODE", "3")
+                onRescueToggle(true)
+            },
+        ),
+    ) {
+        Text(
+            t(
+                "开启后崩溃次数达到阈值会自动替换 SystemUI 不需要按音量键\n" +
+                    "替换失败可能导致无法开机 建议先确认救援 APK 可用",
+                "Once on, SystemUI is swapped automatically when crashes hit the threshold — no volume keys needed\n" +
+                    "A failed swap can leave the phone unbootable; verify the rescue apk works first",
+            ),
+            color = MiuixTheme.colorScheme.onSurface,
+            style = MiuixTheme.textStyles.subtitle,
+        )
     }
 
 }

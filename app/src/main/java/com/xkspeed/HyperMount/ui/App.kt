@@ -12,6 +12,15 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
+import androidx.compose.animation.Crossfade
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +36,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
@@ -36,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +67,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.xkspeed.HyperMount.MainActivity
 import com.xkspeed.HyperMount.R
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.core.AppLog
 import com.xkspeed.HyperMount.core.ConfigBus
 import com.xkspeed.HyperMount.core.DaemonService
@@ -84,6 +98,33 @@ import com.xkspeed.HyperMount.ui.components.BottomActionBarGap
 import com.xkspeed.HyperMount.ui.components.BottomActionCardHeight
 import com.xkspeed.HyperMount.ui.component.glass.trackBottomBarTop
 import com.xkspeed.HyperMount.ui.component.LocalGlassBackdrop
+import com.xkspeed.HyperMount.ui.component.glass.RebootIcon
+import com.xkspeed.HyperMount.ui.ios.AppDialog
+import com.xkspeed.HyperMount.ui.ios.AppFieldGroup
+import com.xkspeed.HyperMount.ui.ios.AppTextField
+import com.xkspeed.HyperMount.ui.ios.AppDialogButton
+import com.xkspeed.HyperMount.ui.ios.AppDialogRole
+import com.xkspeed.HyperMount.ui.ios.IosBarCompactSize
+import com.xkspeed.HyperMount.ui.ios.IosBarWidthFraction
+import com.xkspeed.HyperMount.ui.ios.GlasmioDemoPage
+import com.xkspeed.HyperMount.ui.ios.rememberHyperMountIconResolver
+import com.xkspeed.HyperMount.ui.util.symbolPainter
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.icon.symbol.Theme
+import com.xkspeed.HyperMount.ui.ios.IosTopBar
+import com.xkspeed.HyperMount.ui.ios.IosTopBarTuning
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as IosGlassBackdrop
+import io.github.neoruaa.glasmio.glass.GlasmioToolbarActionGroup
+import io.github.neoruaa.glasmio.glass.progressiveBlurBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as iosLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberIosBackdrop
+import io.github.neoruaa.glasmio.icons.LocalGlasmioIconResolver
+import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
+import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
+import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import com.xkspeed.HyperMount.ui.util.LocalIsWideScreen
 import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
@@ -122,6 +163,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarsPadding
+import com.xkspeed.HyperMount.ui.util.stableStatusBarsPadding
 import com.xkspeed.HyperMount.ui.util.g2Shape
 
 @Serializable
@@ -145,6 +187,10 @@ sealed interface Route : NavKey {
 
     @Serializable
     data object Debug : Route
+
+    /** 开发者选项里的组件预览：先看 Glasmio 基础组件观感，再决定往哪些页面铺 */
+    @Serializable
+    data object Components : Route
 
     @Serializable
     data object AppLogs : Route
@@ -1093,7 +1139,12 @@ fun App() {
                 onBack = { backStack.removeLastOrNull() },
                 onOpenOobe = { showOnboarding = true },
                 onOpenAppLog = { push(Route.AppLogs) },
+                onOpenComponents = { push(Route.Components) },
             )
+        }
+
+        entry<Route.Components> {
+            GlasmioDemoPage(onBack = { backStack.removeLastOrNull() })
         }
 
         entry<Route.VolumeCheck> {
@@ -1167,6 +1218,22 @@ fun App() {
 
     // 等待框：复制几十兆 APK 时要看得见状态 且不允许误触关闭
     busyTitle?.let { title ->
+        if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+            // iOS：跟着系统弹窗走居中玻璃卡，只有进度圈 + 文案，不可关闭
+            AppDialog(
+                visible = true,
+                title = title,
+                message = busySub.ifBlank { null },
+                onDismissRequest = {},
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+            ) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+            return@let
+        }
         Dialog(
             onDismissRequest = {},
             properties = DialogProperties(
@@ -1205,53 +1272,68 @@ fun App() {
     }
 
     // 保存为挂载模块：窗级表单，字段写进导出包的 module.prop
-    if (showExportDialog) {
-        WindowDialog(
-            show = true,
-            title = t("保存为挂载模块", "Save as mount module"),
-            summary = t("填写模块信息，将写入导出的安装包", "Module info written into the exported package"),
-            maxWidth = 560.dp,
-            onDismissRequest = { showExportDialog = false },
-        ) {
-            TextField(
+    AppDialog(
+        visible = showExportDialog,
+        title = t("保存为挂载模块", "Save as mount module"),
+        message = t("填写模块信息，将写入导出的安装包", "Module info written into the exported package"),
+        onDismissRequest = { showExportDialog = false },
+        buttons = listOf(
+            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Cancel) { showExportDialog = false },
+            AppDialogButton(t("保存", "Save")) {
+                val fields = ModuleExport.Fields(
+                    name = expName.trim().ifEmpty { "系统模块挂载" },
+                    version = expVersion.trim().ifEmpty { "v1" },
+                    versionCode = expVersionCode.trim().ifEmpty { "2" },
+                    author = expAuthor.trim().ifEmpty { "XKspeed" },
+                    description = expDesc.trim().ifEmpty { "挂载系统界面，做好黑屏救砖措施。" },
+                    includeSysProp = expSysProp,
+                )
+                showExportDialog = false
+                scope.launch {
+                    val err = ModuleExport.export(context, fields)
+                    if (err == null) AppLog.i("导出", "已保存挂载模块 ${fields.name} ${fields.version}")
+                    else AppLog.i("导出", "导出失败 $err")
+                    if (err != null) UiFeedback.toast(err)
+                }
+            },
+        ),
+    ) {
+        AppFieldGroup {
+            AppTextField(
                 value = expName,
                 onValueChange = { expName = it },
                 label = t("模块名", "Module name"),
-                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(12.dp))
-            TextField(
+            AppTextField(
                 value = expVersion,
                 onValueChange = { expVersion = it },
                 label = t("版本号", "Version"),
-                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(12.dp))
-            TextField(
+            AppTextField(
                 value = expVersionCode,
                 onValueChange = { v -> expVersionCode = v.filter { it.isDigit() } },
                 label = t("版本代号（仅数字）", "Version code (digits only)"),
-                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(12.dp))
-            TextField(
+            AppTextField(
                 value = expAuthor,
                 onValueChange = { expAuthor = it },
                 label = t("作者", "Author"),
-                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(12.dp))
-            TextField(
+            AppTextField(
                 value = expDesc,
                 onValueChange = { expDesc = it },
                 label = t("描述", "Description"),
-                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
             Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1267,47 +1349,25 @@ fun App() {
                     onCheckedChange = { expSysProp = it },
                 )
             }
-            Spacer(Modifier.height(18.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
-                TextButton(
-                    text = t("取消", "Cancel"),
-                    onClick = { showExportDialog = false },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(20.dp))
-                TextButton(
-                    text = t("保存", "Save"),
-                    onClick = {
-                        val fields = ModuleExport.Fields(
-                            name = expName.trim().ifEmpty { "系统模块挂载" },
-                            version = expVersion.trim().ifEmpty { "v1" },
-                            versionCode = expVersionCode.trim().ifEmpty { "2" },
-                            author = expAuthor.trim().ifEmpty { "XKspeed" },
-                            description = expDesc.trim().ifEmpty { "挂载系统界面，做好黑屏救砖措施。" },
-                            includeSysProp = expSysProp,
-                        )
-                        showExportDialog = false
-                        scope.launch {
-                            val err = ModuleExport.export(context, fields)
-                            if (err == null) AppLog.i("导出", "已保存挂载模块 ${fields.name} ${fields.version}")
-                            else AppLog.i("导出", "导出失败 $err")
-                            if (err != null) UiFeedback.toast(err)
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
-        }
     }
 
     // 上次崩溃的现场：直接把堆栈摊出来 用户复制走就能贴给我
     crashText?.let { text ->
-        WindowDialog(
-            show = true,
+        AppDialog(
+            visible = true,
             title = t("上次启动时崩溃了", "Crashed on last launch"),
-            maxWidth = 560.dp,
             onDismissRequest = { dismissCrash() },
+            buttons = listOf(
+                AppDialogButton(t("关闭", "Close"), AppDialogRole.Cancel) { dismissCrash() },
+                AppDialogButton(t("复制堆栈", "Copy stack")) {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(
+                        android.content.ClipData.newPlainText("crash", text)
+                    )
+                    toast(context, t("已复制堆栈", "Stack copied"))
+                },
+            ),
         ) {
             if (UiConfigState.safeMode) {
                 Text(
@@ -1333,37 +1393,24 @@ fun App() {
                 style = MiuixTheme.textStyles.subtitle,
                 fontSize = 10.sp,
             )
-            Spacer(Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                Button(onClick = { dismissCrash() }) { Text(t("关闭", "Close")) }
-                Spacer(Modifier.width(10.dp))
-                Button(
-                    onClick = {
-                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as? android.content.ClipboardManager
-                        cm?.setPrimaryClip(
-                            android.content.ClipData.newPlainText("crash", text)
-                        )
-                        toast(context, t("已复制堆栈", "Stack copied"))
-                    },
-                    colors = ButtonDefaults.buttonColorsPrimary(),
-                ) { Text(t("复制堆栈", "Copy stack")) }
-            }
         }
     }
 
     // 组件页塞了系统界面本体：直接把话说死 赶去「界面」页
     val blocked = sysUiBlock
     if (blocked != null) {
-        WindowDialog(
-            show = true,
+        AppDialog(
+            visible = true,
             title = t("这个包不能装", "This package can't be installed"),
-            summary = t("系统界面本体 请走「界面」页的模块流程", "This is System UI itself — use the module flow on the Interface page"),
-            maxWidth = 560.dp,
+            message = t("系统界面本体 请走「界面」页的模块流程", "This is System UI itself — use the module flow on the Interface page"),
             onDismissRequest = { sysUiBlock = null },
+            buttons = listOf(
+                AppDialogButton(t("知道了", "Got it"), AppDialogRole.Cancel) { sysUiBlock = null },
+                AppDialogButton(t("前往系统界面", "Go to System UI")) {
+                    sysUiBlock = null
+                    jumpTab = 0
+                },
+            ),
         ) {
             Text(
                 t(
@@ -1386,24 +1433,6 @@ fun App() {
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 style = MiuixTheme.textStyles.subtitle,
             )
-            Spacer(Modifier.height(20.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
-                TextButton(
-                    text = t("知道了", "Got it"),
-                    onClick = { sysUiBlock = null },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(20.dp))
-                TextButton(
-                    text = t("前往系统界面", "Go to System UI"),
-                    onClick = {
-                        sysUiBlock = null
-                        jumpTab = 0
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
         }
     }
 
@@ -1412,7 +1441,41 @@ fun App() {
     }
 
     // 没有 root：直接给两个选择 别让用户点进一堆"操作失败"
-    if (showRootDialog) {
+    if (showRootDialog && ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+        AppDialog(
+            visible = true,
+            title = t("需要 ROOT 权限", "ROOT access required"),
+            onDismissRequest = { showRootDialog = false },
+            buttons = listOf(
+                AppDialogButton(t("忽略", "Ignore"), AppDialogRole.Cancel) { showRootDialog = false },
+                AppDialogButton(t("退出", "Exit")) {
+                    (context as? android.app.Activity)?.finish()
+                },
+            ),
+        ) {
+            Text(
+                t(
+                    "本应用通过 su 调用脚本读取配置 没有 root 就改不了运行模式 " +
+                        "也起不了救砖守护",
+                    "This app runs scripts through su to read config — without root you can't change the run mode " +
+                        "or start the rescue daemon",
+                ),
+                color = MiuixTheme.colorScheme.onSurface,
+                style = MiuixTheme.textStyles.subtitle,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                t(
+                    "请在 su 授权框里选「允许」后重新打开；" +
+                        "如果之前点过拒绝 去 root 管理器的授权列表里改回来",
+                    "Pick \"Allow\" in the su prompt and reopen; if you denied it before, " +
+                        "flip it back in your root manager's grant list",
+                ),
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.subtitle,
+            )
+        }
+    } else if (showRootDialog) {
         MiuixDialog(
             title = t("需要 ROOT 权限", "ROOT access required"),
             onDismiss = { showRootDialog = false },
@@ -1507,6 +1570,16 @@ private fun MainScaffold(
             GlassNavItem(t("设置", "Settings"), settingsIcon),
         )
     }
+    // iOS 底栏走官方 GlasmioNavigationBar，图标只收 SfSymbol 名字；
+    // 实际画出来的是上面那三张矢量图（HyperMountIcons.kt 里的 resolver 换的），
+    // 所以这里只需要挑三个语义对得上的名字，不打包 SF Symbols 资源
+    val iosTabItems = remember(AppLang.pref) {
+        listOf(
+            GlasmioTabItem(0, t("系统界面", "System UI"), SfSymbol.SquareStack),
+            GlasmioTabItem(1, t("组件", "Component"), SfSymbol.Layers),
+            GlasmioTabItem(2, t("设置", "Settings"), SfSymbol.Gearshape),
+        )
+    }
     val scope = rememberCoroutineScope()
 
     // 渲染阶段埋点：崩了能知道是第几个 tab / 哪一层出的问题
@@ -1570,12 +1643,49 @@ private fun MainScaffold(
     CompositionLocalProvider(
         LocalIsWideScreen provides shouldShowSplitPane(),
         LocalGlassBackdrop provides standardBarBackdrop,
+        // 图标矢量兜底要挂在最外层：底栏、列表行、下拉按钮、弹层全都走这一份。
+        // 只包底栏的话，下拉按钮的 `chevron.up.chevron.down` 会退回 Material 单箭头
+        LocalGlasmioIconResolver provides
+            rememberHyperMountIconResolver(systemUiIcon, componentIcon, settingsIcon),
     ) {
         // 底栏是浮在内容上的（内容延伸到它后面 玻璃采样才有东西）
         // 所以不走 Scaffold 的 bottomBar —— 那会把内容顶开 玻璃后面就是空背景
         // 两种底栏高度不同：标准条 64dp 贴底 液态玻璃悬浮条再加 6dp 呼吸，
         // 统一按实测的底栏顶边给内容留白，换样式不会差一截
         val pagePadding = PaddingValues(bottom = bottomBarTopOffset())
+        // iOS 风格：外壳换成底部的 compact tab bar + 顶部标题栏，页面自己的大标题收起
+        val iosStyle = ThemeState.uiStyle == ThemeState.UI_STYLE_IOS
+        val iosBackdrop = rememberIosBackdrop()
+        // 底栏固定展开：不给它接滚动驱动，compactProgress 恒 0，
+        // 尺寸/图标/选中态一直是撑开那一档
+        val expandedBarProgress = remember { mutableFloatStateOf(0f) }
+        // iOS 顶栏：大标题滚出后才显示标题（0 = 展开态 只有按钮，1 = 收起态 显示标题）
+        var iosTitleProgress by remember { mutableFloatStateOf(0f) }
+        // iOS 顶栏重启键两段式确认：第一次点变勾，3 秒内不点自动退回，第二次点才真正重启
+        var iosKillArmed by remember { mutableStateOf(false) }
+        LaunchedEffect(selected) {
+            iosTitleProgress = 0f
+            iosKillArmed = false
+        }
+        LaunchedEffect(iosKillArmed) {
+            if (iosKillArmed) {
+                delay(3000)
+                iosKillArmed = false
+            }
+        }
+        // 顶栏动作和界面页里那颗胶囊同一套门槛：模块没校验通过就提示并拦下
+        val iosModuleVerified = stateLoaded && rootOk == true &&
+            state.version.isNotBlank() &&
+            state.moduleAuthor.equals("Xkspeed", ignoreCase = true)
+        fun iosGuard(): Boolean {
+            if (iosModuleVerified) return false
+            toast(
+                context,
+                if (!stateLoaded) t("正在校验模块 稍后再试", "Verifying module, try again shortly")
+                else t("模块校验未通过 操作已停用", "Module check failed, actions disabled"),
+            )
+            return true
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -1591,7 +1701,9 @@ private fun MainScaffold(
                     .then(
                         if (standardBarBackdrop != null) Modifier.layerBackdrop(standardBarBackdrop)
                         else Modifier,
-                    ),
+                    )
+                    // iOS tab bar 的采样层与滚动收起：只录内容，底栏在它外面
+                    .then(if (iosStyle) Modifier.iosLayerBackdrop(iosBackdrop) else Modifier),
             ) {
                 // 只认底栏切页：左右滑动会把「主页」误带到设置/界面
                 // userScrollEnabled=false 只关手势 底栏的 animateScrollToPage 照常走
@@ -1605,6 +1717,10 @@ private fun MainScaffold(
                         // 界面：选救砖 / 待测 与启动测试
                         0 -> HomePage(
                             padding = pagePadding,
+                            // iOS 下大标题保留（它是顶栏的展开态），只把折叠顶栏交给外壳
+                            showTopBar = !iosStyle,
+                            iosTitle = iosStyle,
+                            onCollapse = if (iosStyle) { p -> if (page == selected) iosTitleProgress = p } else null,
                             state = state,
                             stateLoaded = stateLoaded,
                             rootOk = rootOk,
@@ -1623,6 +1739,9 @@ private fun MainScaffold(
                         // 主页：自己的测试脚本 自带开抓与自动回滚 不碰模块守护
                         1 -> MainPage(
                             padding = pagePadding,
+                            showTopBar = !iosStyle,
+                            iosTitle = iosStyle,
+                            onCollapse = if (iosStyle) { p -> if (page == selected) iosTitleProgress = p } else null,
                             state = state,
                             rootOk = rootOk,
                             latest = latest,
@@ -1634,6 +1753,9 @@ private fun MainScaffold(
                         // 设置：运行 / 自动救砖 / 外观 / 调试 / 关于入口
                         else -> SettingsPage(
                             padding = pagePadding,
+                            showTopBar = !iosStyle,
+                            iosTitle = iosStyle,
+                            onCollapse = if (iosStyle) { p -> if (page == selected) iosTitleProgress = p } else null,
                             state = state,
                             onSetConf = onSetConf,
                             onOpenUiSettings = onOpenUiSettings,
@@ -1657,10 +1779,35 @@ private fun MainScaffold(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .trackBottomBarTop()
-                    .then(if (UiConfigState.iosBottomBar) Modifier.stableNavigationBarsPadding() else Modifier),
+                    .then(
+                        if (iosStyle || UiConfigState.iosBottomBar) Modifier.stableNavigationBarsPadding()
+                        else Modifier,
+                    ),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                if (UiConfigState.iosBottomBar) {
+                if (iosStyle) {
+                    // iOS 26 的 compact tab bar：用官方 GlasmioNavigationBar，
+                    // 折叠态的点击、展开动效、材质都跟示例一致；
+                    // 图标只给它 SfSymbol 名字，真正画出来的是我们自己的矢量图
+                    CompositionLocalProvider(IosGlassBackdrop provides iosBackdrop) {
+                        GlasmioNavigationBar(
+                            items = iosTabItems,
+                            selectedKey = selected,
+                            onSelected = { idx ->
+                                selected = idx
+                                scope.launch { pagerState.animateScrollToPage(idx) }
+                            },
+                            // 不接滚动驱动：进度恒 0，永远是撑开态
+                            onExpand = {},
+                            compactProgress = expandedBarProgress,
+                            compactSize = IosBarCompactSize,
+                            backdrop = iosBackdrop,
+                            modifier = Modifier
+                                .fillMaxWidth(IosBarWidthFraction)
+                                .padding(bottom = 8.dp),
+                        )
+                    }
+                } else if (UiConfigState.iosBottomBar) {
                     GlassBottomNav(
                         selectedIndex = { selected },
                         onTabSelected = { idx ->
@@ -1680,6 +1827,97 @@ private fun MainScaffold(
                         items = navItems,
                         backdrop = standardBarBackdrop,
                     )
+                }
+            }
+
+            // iOS 顶栏：标题 + 页面动作，下面铺一层渐进模糊盖住滚动内容
+            if (iosStyle) {
+                CompositionLocalProvider(IosGlassBackdrop provides iosBackdrop) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth(),
+                    ) {
+                        // 模糊层按「状态栏 + 54dp 顶栏」整高铺：
+                        // 只铺 54dp 的话，内容从状态栏底下滚过去是没糊的，会透出一条生图
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .progressiveBlurBackdrop(
+                                    backdrop = iosBackdrop,
+                                    active = true,
+                                    // 展开态顶栏透明，滚起来才出现模糊
+                                    alpha = { iosTitleProgress },
+                                    bottomEdge = false,
+                                ),
+                        )
+                        // 顶栏（含右上角按钮）按持久化状态栏高度下推：
+                        // 多任务 / 状态栏临时隐藏时不跟着归零，按钮不会往上跳
+                        Box(Modifier.stableStatusBarsPadding()) {
+                        IosTopBar(
+                            title = when (selected) {
+                                0 -> t("系统界面", "System UI")
+                                1 -> t("组件", "Component")
+                                else -> t("设置", "Settings")
+                            },
+                            // 标题按收起进度淡入：展开态只留按钮，滚上去才出现 compact 大标题
+                            titleProgress = iosTitleProgress,
+                        ) {
+                                when (selected) {
+                                    // 系统界面：强制重启 + 界面设置
+                                    // 两颗按钮放进同一个 ActionGroup，共用一块胶囊（不是两个圆）
+                                    0 -> GlasmioToolbarActionGroup {
+                                        GlasmioIconButton(size = IosTopBarTuning.buttonSize.dp, onClick = {
+                                            if (iosGuard()) return@GlasmioIconButton
+                                            if (rootOk != true) {
+                                                toast(context, t("还没拿到 root 权限", "Root access not granted yet"))
+                                                return@GlasmioIconButton
+                                            }
+                                            // 两段式：第一次点只变勾，第二次点才真正重启
+                                            if (!iosKillArmed) {
+                                                iosKillArmed = true
+                                                return@GlasmioIconButton
+                                            }
+                                            iosKillArmed = false
+                                            scope.launch(Dispatchers.IO) {
+                                                Root.exec("killall com.android.systemui 2>/dev/null")
+                                            }
+                                        }) {
+                                            // 与 HyperOS（miuix）那颗胶囊同一套两段式动画：
+                                            // 图标缩小 + 糊掉淡出，勾从中心反相放大出现；
+                                            // 不用 Crossfade —— 那个只是原地叠一层淡入，看着像硬切
+                                            IosKillConfirmIcon(
+                                                armed = iosKillArmed,
+                                                iconSize = IosTopBarTuning.iconSize.dp,
+                                            )
+                                        }
+                                        GlasmioIconButton(size = IosTopBarTuning.buttonSize.dp, onClick = {
+                                            iosKillArmed = false
+                                            if (iosGuard()) return@GlasmioIconButton
+                                            onOpenInterfaceSettings()
+                                        }) {
+                                            Icon(
+                                                painter = symbolPainter(MiuixIcons.Symbol.Settings),
+                                                contentDescription = t("界面设置", "Interface settings"),
+                                                modifier = Modifier.size(IosTopBarTuning.iconSize.dp),
+                                            )
+                                        }
+                                    }
+                                    // 设置：主题入口（原来挂在右上角那颗圆钮）
+                                    2 -> GlasmioToolbarActionGroup {
+                                        GlasmioIconButton(size = IosTopBarTuning.buttonSize.dp, onClick = onOpenUiSettings) {
+                                            Icon(
+                                                painter = symbolPainter(MiuixIcons.Symbol.Theme),
+                                                contentDescription = t("界面与主题", "Interface & theme"),
+                                                modifier = Modifier.size(IosTopBarTuning.iconSize.dp),
+                                            )
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                        }
+                        }
+                    }
                 }
             }
 
@@ -1718,3 +1956,63 @@ private fun pickFailToast(context: android.content.Context, normal: String): Str
             "Possibly blocked by a hidden-app list — unhide HyperMount in LSPosed or disable HMA",
         )
     } else normal
+
+/**
+ * iOS 顶栏那颗「强制重启」按钮的两段式确认动画。
+ *
+ * 与 HyperOS（miuix）`SystemUiKillPill` 同一套时序：图标缩小、糊掉、淡出，
+ * 透明度降到 30% 时勾从中心反相放大出现；退回时反向播放。
+ * 原来用 Crossfade，只是把两个图标叠在一起淡入淡出，看着像硬切。
+ */
+@Composable
+private fun IosKillConfirmIcon(armed: Boolean, iconSize: Dp) {
+    val iconAlpha = remember { Animatable(1f) }
+    val iconScale = remember { Animatable(1f) }
+    val iconBlur = remember { Animatable(0f) }
+    val checkAlpha = remember { Animatable(0f) }
+    val checkScale = remember { Animatable(0.45f) }
+
+    LaunchedEffect(armed) {
+        if (armed) {
+            launch { iconScale.animateTo(0.55f, tween(220, easing = FastOutSlowInEasing)) }
+            launch { iconBlur.animateTo(9f, tween(220, easing = FastOutSlowInEasing)) }
+            iconAlpha.animateTo(0.3f, tween(150, easing = LinearEasing))
+            launch { iconAlpha.animateTo(0f, tween(110)) }
+            launch { iconBlur.animateTo(11f, tween(110)) }
+            launch { checkScale.animateTo(1f, tween(240, easing = FastOutSlowInEasing)) }
+            checkAlpha.animateTo(1f, tween(190))
+        } else {
+            launch { checkScale.animateTo(0.45f, tween(150, easing = FastOutSlowInEasing)) }
+            checkAlpha.animateTo(0f, tween(130))
+            launch { iconScale.animateTo(1f, tween(250, easing = FastOutSlowInEasing)) }
+            launch { iconBlur.animateTo(0f, tween(250, easing = FastOutSlowInEasing)) }
+            iconAlpha.animateTo(1f, tween(230, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+        Icon(
+            imageVector = RebootIcon,
+            contentDescription = t("强制重启系统界面", "Force restart System UI"),
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer {
+                    alpha = iconAlpha.value
+                    scaleX = iconScale.value
+                    scaleY = iconScale.value
+                }
+                .blur(iconBlur.value.dp, BlurredEdgeTreatment.Unbounded),
+        )
+        Icon(
+            painter = symbolPainter(MiuixIcons.Symbol.Ok),
+            contentDescription = t("确认重启系统界面", "Confirm restarting System UI"),
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer {
+                    alpha = checkAlpha.value
+                    scaleX = checkScale.value
+                    scaleY = checkScale.value
+                },
+        )
+    }
+}

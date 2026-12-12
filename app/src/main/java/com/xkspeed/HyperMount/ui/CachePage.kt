@@ -60,6 +60,9 @@ import com.xkspeed.HyperMount.core.Logcat
 import com.xkspeed.HyperMount.core.Module
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
+import com.xkspeed.HyperMount.ui.ios.AppDialog
+import com.xkspeed.HyperMount.ui.ios.AppDialogButton
+import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.ui.components.sliderTapFraction
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -490,38 +493,26 @@ fun CachePage(onBack: () -> Unit) {
         }
     }
 
-    WindowDialog(
-        show = askDelete,
+    AppDialog(
+        visible = askDelete,
         title = t("删除缓存", "Delete cache"),
-        summary = t("释放 ${Module.fmtSize(pickedSize)}", "Frees ${Module.fmtSize(pickedSize)}"),
-        maxWidth = 560.dp,
+        message = t("释放 ${Module.fmtSize(pickedSize)}", "Frees ${Module.fmtSize(pickedSize)}"),
         onDismissRequest = { askDelete = false },
+        buttons = listOf(
+            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Cancel) { askDelete = false },
+            AppDialogButton(t("删除", "Delete"), AppDialogRole.Destructive) {
+                Logcat.deleteStage(picked)
+                marked = emptySet()
+                askDelete = false
+                reload()
+            },
+        ),
     ) {
         Text(
             t("将删除 ${picked.size} 个 apk 缓存 下次测试会重新复制一份", "${picked.size} cached apks will be deleted — they're copied again on the next test"),
             color = MiuixTheme.colorScheme.onSurface,
             style = MiuixTheme.textStyles.subtitle,
         )
-        Spacer(Modifier.height(20.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            TextButton(
-                text = t("取消", "Cancel"),
-                onClick = { askDelete = false },
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(20.dp))
-            TextButton(
-                text = t("删除", "Delete"),
-                onClick = {
-                    Logcat.deleteStage(picked)
-                    marked = emptySet()
-                    askDelete = false
-                    reload()
-                },
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-            )
-        }
     }
 }
 

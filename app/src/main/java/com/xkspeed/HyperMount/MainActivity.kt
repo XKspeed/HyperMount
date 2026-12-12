@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -15,6 +16,11 @@ import com.xkspeed.HyperMount.core.mcp.McpConfig
 import com.xkspeed.HyperMount.i18n.AppLang
 import com.xkspeed.HyperMount.ui.App
 import com.xkspeed.HyperMount.ui.UiConfigState
+import com.xkspeed.HyperMount.ui.component.glass.GlassEffectState
+import com.xkspeed.HyperMount.ui.ios.rememberIosGlassColors
+import io.github.neoruaa.glasmio.core.GlassAppearance
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.core.glasmioColorScheme
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -101,7 +107,35 @@ class MainActivity : ComponentActivity() {
                     containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 ) { _ ->
-                    App()
+                    // UI 风格切到 iOS 时再包一层 Glasmio 主题：现有页面仍读 MiuixTheme，
+                    // 两者互不干扰；逐页迁过去的 iOS 页面读 GlasmioTheme / MaterialTheme。
+                    if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+                        val dark = when (ThemeState.mode % 3) {
+                            ThemeState.MODE_LIGHT -> false
+                            ThemeState.MODE_DARK -> true
+                            else -> isSystemInDarkTheme()
+                        }
+                        // 莫奈取色开着时整块色板跟着主题走（页面 / 卡片 / 强调色），
+                        // 没开就是 Glasmio 原生的 iOS 灰白
+                        val iosColors = rememberIosGlassColors(dark)
+                        val iosScheme = remember(dark, iosColors.accent) {
+                            glasmioColorScheme(dark, iosColors.accent)
+                        }
+                        GlasmioTheme(
+                            isDark = dark,
+                            colors = iosColors,
+                            colorScheme = iosScheme,
+                            // 玻璃浓度（Clear ↔ Tinted）由主题页「玻璃效果」控制，
+                            // 改了立刻重算所有 Glasmio 玻璃面
+                            appearance = GlassAppearance(
+                                glassDiffusion = GlassEffectState.diffusion,
+                            ),
+                        ) {
+                            App()
+                        }
+                    } else {
+                        App()
+                    }
                 }
             }
         }

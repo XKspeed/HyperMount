@@ -34,17 +34,28 @@ object GlassEffectState {
     /** 0f = 玻璃面不模糊（近乎透明） 1f = 原样 2f = 双倍模糊 */
     var blurScale by mutableFloatStateOf(1f)
 
+    /**
+     * iOS（Glasmio）玻璃浓度：0 = 全透明 Clear，0.5 = 原生默认，1 = 全着色 Tinted
+     *
+     * 只对 iOS 风格下的玻璃面生效（底栏 / 顶栏按钮 / 面板），
+     * 读它的是 `MainActivity` 里那层 `GlasmioTheme(appearance = …)`。
+     */
+    var diffusion by mutableFloatStateOf(0.5f)
+
     private const val PREFS = "glass_effect"
     private const val KEY_BLUR_SCALE = "blur_scale"
+    private const val KEY_DIFFUSION = "ios_diffusion"
 
     fun load(context: Context) {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         blurScale = p.getFloat(KEY_BLUR_SCALE, 1f).coerceIn(0f, 2f)
+        diffusion = p.getFloat(KEY_DIFFUSION, 0.5f).coerceIn(0f, 1f)
     }
 
     fun save(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putFloat(KEY_BLUR_SCALE, blurScale)
+            .putFloat(KEY_DIFFUSION, diffusion)
             .apply()
     }
 }

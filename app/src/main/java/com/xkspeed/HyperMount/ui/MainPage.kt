@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -56,11 +57,18 @@ import com.xkspeed.HyperMount.core.ModuleState
 import com.xkspeed.HyperMount.core.Logcat
 import com.xkspeed.HyperMount.core.Module
 import com.xkspeed.HyperMount.core.UpdateInfo
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
+import io.github.neoruaa.glasmio.core.LocalGlassColors
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
+import com.xkspeed.HyperMount.ui.ios.AppDialog
+import com.xkspeed.HyperMount.ui.ios.AppDialogButton
+import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.ui.component.glass.TopBarTuning
 import com.xkspeed.HyperMount.ui.components.BottomActions
 import com.xkspeed.HyperMount.ui.components.SectionCard
+import com.xkspeed.HyperMount.ui.ios.IosGroup
+import com.xkspeed.HyperMount.ui.ios.IosRow
 import com.xkspeed.HyperMount.ui.components.locateHighlight
 import com.xkspeed.HyperMount.ui.components.StatusDot
 import kotlinx.coroutines.delay
@@ -68,6 +76,7 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -100,6 +109,14 @@ private val UpdateGreen = Color(0xFF2E7D32)
 @Composable
 fun MainPage(
     padding: PaddingValues,
+    /** iOS 风格下折叠顶栏由外层接管；大标题仍保留，它是顶栏的展开态 */
+    showTopBar: Boolean = true,
+    /** 大标题按 iOS 排版 */
+    iosTitle: Boolean = false,
+    /** 折叠进度：0 = 大标题展开，1 = 已滚出顶栏 */
+    onCollapse: ((Float) -> Unit)? = null,
+    /** 外层 iOS 底栏要跟着这一页的滚动折叠/展开，所以列表状态由 MainScaffold 持有 */
+    listState: LazyListState = rememberLazyListState(),
     state: ModuleState,
     rootOk: Boolean?,
     latest: UpdateInfo?,
@@ -201,7 +218,6 @@ fun MainPage(
 
     // 拦截提示把用户带回来时：滚到文件卡再点亮
     // large-title(0) + 状态卡(1) + [root 提示卡] + 「文件」标题 + 文件卡
-    val listState = rememberLazyListState()
     LaunchedEffect(Locate.pending) {
         val target = Locate.pending ?: return@LaunchedEffect
         if (target.tab != 1) return@LaunchedEffect
@@ -295,8 +311,12 @@ fun MainPage(
         }
     }
 
+    val iosStyle = ThemeState.uiStyle == ThemeState.UI_STYLE_IOS
     ScrollPage(
         title = t("组件", "Component"),
+        showTopBar = showTopBar,
+        iosTitle = iosTitle,
+        onCollapse = onCollapse,
         // 定位请求要滚动这一份才有效
         listState = listState,
         subtitle = "v${AppVersion.name}",
@@ -374,7 +394,14 @@ fun MainPage(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    // iOS 分组卡按 16dp 贴边，这张共用卡跟着走
+                    .padding(horizontal = if (iosStyle) 16.dp else 12.dp, vertical = 4.dp),
+                // 实时代码（日志）区跟着 iOS 卡片底色走，别再是 miuix 的 surfaceContainer
+                colors = if (iosStyle) {
+                    CardDefaults.defaultColors(color = LocalGlassColors.current.elevatedBackground)
+                } else {
+                    CardDefaults.defaultColors()
+                },
             ) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -461,11 +488,20 @@ fun MainPage(
             }
         }
 
-        if (rootOk == false) {
-            item {
+        item {
+            AnimatedVisibility(
+                visible = rootOk == false,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
                 Card(
                     modifier = Modifier.fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .padding(horizontal = if (iosStyle) 16.dp else 12.dp, vertical = 4.dp),
+                    colors = if (iosStyle) {
+                        CardDefaults.defaultColors(color = LocalGlassColors.current.elevatedBackground)
+                    } else {
+                        CardDefaults.defaultColors()
+                    },
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text(
@@ -485,6 +521,31 @@ fun MainPage(
             }
         }
 
+        if (iosStyle) {
+            item {
+                IosGroup(title = t("文件", "Files")) {
+                    IosRow(
+                        title = t("救砖组件", "Rescue component"),
+                        subtitle = if (LogConfig.componentRescue.isNotBlank()) {
+                            LogConfig.componentRescue.substringAfterLast('/')
+                        } else {
+                            t("未指定 · 回滚系统预装版", "Not set — rolls back to the system build")
+                        },
+                        onClick = { if (!locked) showRescuePick = true },
+                        showTopSeparator = false,
+                    )
+                    IosRow(
+                        title = t("待测组件", "Test component"),
+                        subtitle = if (targetReady) LogConfig.targetPath.substringAfterLast('/') else null,
+                        onClick = { if (!locked) onPickTarget() },
+                    )
+                    IosRow(
+                        title = t("组件快照", "Component snapshots"),
+                        onClick = { showSnapshots = true },
+                    )
+                }
+            }
+        } else {
         // ---- 文件：救砖组件 + 待测 apk ----
         item { SmallTitle(t("文件", "Files")) }
         item {
@@ -517,41 +578,28 @@ fun MainPage(
                 )
             }
         }
+        }
     }
 
     // 开始前二次确认：确认完立刻装待测 apk 不再等
-    if (showStartConfirm) {
-        WindowDialog(
-            show = true,
-            title = t("开始测试", "Start test"),
-            summary = t("确认后立即安装待测组件", "The test component is installed right after you confirm"),
-            maxWidth = 560.dp,
-            onDismissRequest = { showStartConfirm = false },
-        ) {
-            Text(
-                LogConfig.targetPath.substringAfterLast('/'),
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                style = MiuixTheme.textStyles.subtitle,
-            )
-            Spacer(Modifier.height(20.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
-                TextButton(
-                    text = t("取消", "Cancel"),
-                    onClick = { showStartConfirm = false },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(20.dp))
-                TextButton(
-                    text = t("继续", "Continue"),
-                    onClick = {
-                        showStartConfirm = false
-                        startTest()
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
-        }
+    AppDialog(
+        visible = showStartConfirm,
+        title = t("开始测试", "Start test"),
+        message = t("确认后立即安装待测组件", "The test component is installed right after you confirm"),
+        onDismissRequest = { showStartConfirm = false },
+        buttons = listOf(
+            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Cancel) { showStartConfirm = false },
+            AppDialogButton(t("继续", "Continue")) {
+                showStartConfirm = false
+                startTest()
+            },
+        ),
+    ) {
+        Text(
+            LogConfig.targetPath.substringAfterLast('/'),
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            style = MiuixTheme.textStyles.subtitle,
+        )
     }
 
     // 指定救砖组件：从组件快照里挑一份，或干脆不用（回滚系统预装版）

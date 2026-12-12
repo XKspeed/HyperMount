@@ -11,6 +11,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,9 +62,18 @@ import com.xkspeed.HyperMount.core.AppVersion
 import com.xkspeed.HyperMount.core.Update
 import com.xkspeed.HyperMount.core.UpdateChannel
 import com.xkspeed.HyperMount.core.UpdateInfo
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.effect.BgEffectBackground
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
+import com.xkspeed.HyperMount.ui.ios.AppDialog
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import com.xkspeed.HyperMount.ui.ios.AppDialogButton
+import com.xkspeed.HyperMount.ui.ios.AppDialogRole
+import com.xkspeed.HyperMount.ui.ios.IosGroup
+import com.xkspeed.HyperMount.ui.ios.IosPage
+import com.xkspeed.HyperMount.ui.ios.IosRow
+import com.xkspeed.HyperMount.ui.ios.IosValueRow
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -133,6 +147,153 @@ fun AboutPage(
     }
 
     val backdrop = rememberBlurBackdrop()
+
+    // 选平台：iOS 下居中弹窗，miuix 下仍是底部滑出的 WindowDialog。
+    // 放在分支判断之前——iOS 分支末尾会提前 return，挂到后面就永远不会组合
+    AppDialog(
+        visible = showPlatforms,
+        title = t("选择平台", "Choose a platform"),
+        onDismissRequest = { showPlatforms = false },
+        buttons = listOf(
+            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Cancel) { showPlatforms = false },
+        ),
+    ) {
+        PlatformAction(t("打开 GitHub", "Open GitHub")) {
+            showPlatforms = false
+            runCatching { uriHandler.openUri("https://github.com/XKspeed") }
+        }
+        PlatformAction(t("打开酷安", "Open Coolapk")) {
+            showPlatforms = false
+            openCoolapk(context)
+        }
+    }
+
+    if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+        IosPage(title = t("关于", "About"), onBack = onBack) {
+            item {
+                AboutLogo(scrollProgressProvider = { 0f }, backdrop = backdrop, iosStyle = true)
+            }
+            item {
+                IosGroup {
+                    IosRow(
+                        title = "XKspeed",
+                        // 「开发者」放到右侧，与下面「代码与文档协助」同一列；
+                        // 仍然可点（弹平台选择），只是不再画箭头
+                        detail = t("开发者", "Developer"),
+                        leading = { DeveloperAvatar(R.drawable.avatar_xkspeed) },
+                        onClick = { showPlatforms = true },
+                        showTopSeparator = false,
+                        showDisclosure = false,
+                    )
+                    IosValueRow(
+                        title = "DeepSeek",
+                        value = t("代码与文档协助", "Code & docs"),
+                        leading = { DeveloperAvatar(R.drawable.avatar_deepseek) },
+                    )
+                }
+            }
+            item {
+                IosGroup {
+                    IosRow(
+                        title = t("应用版本", "App version"),
+                        // 版本号同样挪到右侧，与开发者 / 协助两行同列；
+                        // 不加点击：版本号是只读信息，别让人误以为能点
+                        detail = "v${AppVersion.name} (${AppVersion.code})" +
+                            if (Update.isInternalBuild) t(" · 内测", " · Internal beta") else "",
+                        showTopSeparator = false,
+                        showDisclosure = false,
+                    )
+                    IosValueRow(
+                        title = t("模块版本", "Module version"),
+                        value = when {
+                            moduleVersion.isBlank() -> t("未读到", "Not read")
+                            moduleLatest != null -> "v$moduleVersion → v${Update.moduleLabel(moduleLatest)}"
+                            else -> "v$moduleVersion"
+                        },
+                    )
+                    IosRow(
+                        title = t("捐赠", "Donate"),
+                        onClick = onOpenDonate,
+                    )
+                }
+            }
+            item {
+                AnimatedVisibility(
+                    visible = latest != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    val rel = latest ?: return@AnimatedVisibility
+                    UpdateCard(
+                        backdrop = backdrop,
+                        headline = "v${Update.label(rel)}",
+                        subline = if (channel == UpdateChannel.INTERNAL) {
+                            val built = Update.buildTimeLabel(rel)
+                            if (built.isEmpty()) t("内测版", "Internal beta") else t("内测版 · 发布于 $built", "Internal beta · built $built")
+                        } else {
+                            null
+                        },
+                        notes = Update.changelogLines(rel),
+                        emptyNote = t("作者没有写变更说明", "No changelog was written for this release"),
+                        stage = appStage,
+                        idleAction = t("下载并安装", "Download & install"),
+                        onAction = onInstallApp,
+                        onOpenInstaller = onOpenInstaller,
+                        failedAction = t("点击重试", "Tap to retry"),
+                    )
+                }
+            }
+            item {
+                AnimatedVisibility(
+                    visible = moduleLatest != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    val rel = moduleLatest ?: return@AnimatedVisibility
+                    UpdateCard(
+                        backdrop = backdrop,
+                        headline = t("模块 v${Update.moduleLabel(rel)}", "Module v${Update.moduleLabel(rel)}"),
+                        subline = null,
+                        notes = Update.moduleChangelogLines(rel),
+                        emptyNote = t("模块 zip 与 App 同一个 Release 发布 详细说明见 Release 页面", "The module zip ships in the same Release as the app — see the Release page for details"),
+                        stage = moduleStage,
+                        idleAction = t("下载模块压缩包", "Download module zip"),
+                        onAction = onDownloadModule,
+                        onOpenSaved = onOpenModuleZip,
+                        failedAction = t("点击重试", "Tap to retry"),
+                    )
+                }
+            }
+            item {
+                IosGroup {
+                    IosRow(
+                        title = t("官网", "Website"),
+                        onClick = {
+                            runCatching { uriHandler.openUri("https://xkspeed.github.io/HyperMount/") }
+                        },
+                        showTopSeparator = false,
+                    )
+                    IosRow(
+                        title = t("GitHub 仓库", "GitHub repo"),
+                        onClick = {
+                            runCatching { uriHandler.openUri("https://github.com/XKspeed/HyperMount") }
+                        },
+                    )
+                    IosRow(
+                        title = "AGPL v3.0",
+                        onClick = {
+                            runCatching { uriHandler.openUri("https://www.gnu.org/licenses/agpl-3.0.html") }
+                        },
+                    )
+                    IosRow(
+                        title = t("第三方许可证", "Third-party licenses"),
+                        onClick = onOpenThirdPartyLicenses,
+                    )
+                }
+            }
+        }
+        return
+    }
 
     ScrollPage(
         title = t("关于", "About"),
@@ -282,34 +443,6 @@ fun AboutPage(
         }
     }
 
-    // 选平台：Miuix 的 WindowDialog（竖屏就是从底部滑出的那个宽对话框）
-    WindowDialog(
-        show = showPlatforms,
-        title = t("选择平台", "Choose a platform"),
-        maxWidth = 560.dp,
-        onDismissRequest = { showPlatforms = false },
-    ) {
-        val dismissState = LocalDismissState.current
-        Column(modifier = Modifier.fillMaxWidth()) {
-            PlatformAction(t("打开 GitHub", "Open GitHub")) {
-                dismissState?.invoke()
-                runCatching { uriHandler.openUri("https://github.com/XKspeed") }
-            }
-            PlatformAction(t("打开酷安", "Open Coolapk")) {
-                dismissState?.invoke()
-                openCoolapk(context)
-            }
-            Spacer(Modifier.height(8.dp))
-            TextButton(
-                text = t("取消", "Cancel"),
-                onClick = { dismissState?.invoke() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                colors = ButtonDefaults.textButtonColors(textColor = colorScheme.error),
-            )
-        }
-    }
 }
 
 /**
@@ -569,8 +702,11 @@ private fun openCoolapk(context: Context) {
 private fun AboutLogo(
     scrollProgressProvider: () -> Float,
     backdrop: top.yukonga.miuix.kmp.blur.LayerBackdrop?,
+    /** iOS 风格：不采样流光，图标与名字直接用玻璃色板里的正文色（跟随莫奈取色） */
+    iosStyle: Boolean = false,
 ) {
     val isInDark = isInDarkTheme()
+    val iosColors = LocalGlassColors.current
     // 应用名的流光染色 和引导首页共用同一份（brandNameBlend）
     val logoBlend = remember(isInDark, OobeTuning.colors(isInDark).toList()) {
         brandNameBlend(onDark = isInDark)
@@ -584,13 +720,13 @@ private fun AboutLogo(
     ) {
         val iconProgress = ((scrollProgressProvider() - 0.35f) / 0.15f).coerceIn(0f, 1f)
         // colorScheme 是 @Composable 属性，不能在 draw lambda 里读，先取出来
-        val iconColor = colorScheme.onBackground
+        val iconColor = if (iosStyle) iosColors.content else colorScheme.onBackground
         // 图标和引导首页同一套：白块采样背景流光，环是镂空。
         // 采样不可用（老设备没有 backdrop）时才退回实色
         val iconOnDark = isInDarkTheme()
         // 和引导首页图标同一套混色：直接用应用名那组（brandNameBlend），
         // 深底那组是提亮的，采出来是带彩边的亮块，所以深底也照常采样
-        val sampleMark = backdrop != null
+        val sampleMark = !iosStyle && backdrop != null
         val iconBlend = remember(iconOnDark, OobeTuning.colors(iconOnDark).toList()) {
             brandNameBlend(onDark = iconOnDark)
         }
@@ -619,7 +755,8 @@ private fun AboutLogo(
                 )
                 .drawWithCache {
                     // DstIn 只认 alpha：白块是遮罩，环必须挖空才透得出背景
-                    val color = if (sampleMark || iconOnDark) Color.White else iconColor
+                    val color = if (iosStyle) iconColor
+                    else if (sampleMark || iconOnDark) Color.White else iconColor
                     onDrawBehind { drawPath(brandMarkPath(size, 28.dp.toPx()), color) }
                 },
         ) { }
@@ -633,7 +770,7 @@ private fun AboutLogo(
                     scaleY = 1 - (nameProgress * 0.05f)
                 }
                 .then(
-                    if (backdrop != null) {
+                    if (!iosStyle && backdrop != null) {
                         Modifier.textureBlur(
                             backdrop = backdrop,
                             shape = g2Shape(16.dp),
@@ -647,7 +784,7 @@ private fun AboutLogo(
                     },
                 ),
             text = "HyperMount",
-            color = colorScheme.onBackground,
+            color = if (iosStyle) iosColors.content else colorScheme.onBackground,
             fontWeight = FontWeight.Bold,
             fontSize = 35.sp,
         )
@@ -660,7 +797,7 @@ private fun AboutLogo(
                     scaleX = 1 - (versionProgress * 0.05f)
                     scaleY = 1 - (versionProgress * 0.05f)
                 },
-            color = colorScheme.onSurfaceVariantSummary,
+            color = if (iosStyle) iosColors.secondaryContent else colorScheme.onSurfaceVariantSummary,
             text = "v${AppVersion.name}",
             fontSize = 14.sp,
             textAlign = TextAlign.Center,

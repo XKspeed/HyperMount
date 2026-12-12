@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.Dialog
@@ -55,10 +56,15 @@ import com.kyant.shapes.Capsule
 import com.xkspeed.HyperMount.ui.Locate
 import com.xkspeed.HyperMount.ui.LocateTarget
 import com.xkspeed.HyperMount.ui.UiConfigState
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.bottomBarTopOffset
 import com.xkspeed.HyperMount.ui.component.glass.frostedCapsule
 import com.xkspeed.HyperMount.ui.component.glass.glassCapsule
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -80,6 +86,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import com.xkspeed.HyperMount.ui.component.LocalGlassBackdrop
+import com.xkspeed.HyperMount.ui.ios.KyantBackdropAdapter
 import com.xkspeed.HyperMount.ui.component.LocalPageBackdrop
 import com.xkspeed.HyperMount.ui.component.OverlayEntry
 import com.xkspeed.HyperMount.ui.component.OverlayHost
@@ -552,6 +559,38 @@ private fun ActionCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // iOS 风格：和底栏同一块料 —— Glasmio 玻璃胶囊 + 强调色文字。
+    // miuix 那套 glassCapsule 是 kyant 采样的材质，与 iOS 底栏（GlasmioNavigationBar）不是同一套，
+    // 摆在一起会一块更实、一块更透。
+    if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
+        val colors = LocalGlassColors.current
+        // 采样源用页面传下来的那份（ScrollPage 的列表层）：玻璃才会真模糊、
+        // 跟「玻璃浓度」一起变。之前用纯色画布兜底，模糊一块纯色等于没糊，
+        // 看起来就是一块实心胶囊。操作条画在录制层之外，不会自采样。
+        val pageBackdrop = remember(backdrop) {
+            backdrop?.let { KyantBackdropAdapter(it) }
+        }
+        val fallback = rememberCanvasBackdrop(colors.groupedBackground)
+        GlasmioButton(
+            onClick = onClick,
+            modifier = modifier,
+            backdrop = pageBackdrop ?: fallback,
+            enabled = enabled,
+            size = GlasmioButtonSize.Large,
+        ) {
+            // GlasmioButton 的内容默认左对齐（Row 只有内边距），这里撑满后居中
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = label,
+                    color = if (tone == ActionTone.Danger) colors.destructive else colors.accent,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        return
+    }
+
     val content = when (tone) {
         ActionTone.Accent -> MiuixTheme.colorScheme.primary
         ActionTone.Danger -> MiuixTheme.colorScheme.error

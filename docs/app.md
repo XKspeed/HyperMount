@@ -1,0 +1,222 @@
+# 应用说明（项目理解文档）
+
+> 这份文档供**接手改这个仓库的人 / AI** 理解 App 端的整体情况与关键改动的「改前 → 改后」。
+> 面向用户的说明在 [index.md](index.md)；模块端在 [module.md](module.md)。
+> **每次改动前后都要同步这份**：动手前读它了解现状，改完把「改前 → 改后」记到文末的「改动记录」。
+
+应用**只做基础工具**：读状态、写配置、调 `bin/hm`。所有系统改动由模块端完成，应用本身不碰系统分区。
+
+## 技术栈与入口 {#stack}
+
+- Kotlin + Jetpack Compose + Miuix UI 库（`0.9.5-rc04`，含 `miuix-glass` / `miuix-blur` / `miuix-nav`），AGSL 液态玻璃引擎。
+- JDK 21；离线构建：`JAVA_HOME=<jdk21> ./gradlew assembleDebug --offline --build-cache`。
+- 入口链：`MountApplication` → `MainActivity`（`setContent` → `MiuixTheme` → 透明 `Scaffold`）→ `ui/App.kt` 的 `App()`。
+- `App()` 开头若未完成引导则 early-return 到 `OobePage`；否则进 `MainScaffold`（底栏三页 + 二级页导航）。
+- 底栏三页与文件对应（**先看清再改，别搞反**）：
+  - 底栏「**界面**」= `ui/HomePage.kt`：救砖界面 / 待测界面 / 开始测试（有模块锁定态）。
+  - 底栏「**主页**」= `ui/MainPage.kt`：自动替换 / 救砖 apk / 待测 apk / 配置项 / 开始测试。
+  - 底栏「设置」= `ui/SettingsPage.kt` 及一系列二级设置页。
+
+## core 层职责 {#core}
+
+| 文件 | 职责 |
+| --- | --- |
+| `Root.kt` | libsu `Shell` 封装，所有 `hm` 命令经此执行 |
+| `Module.kt` | 模块状态 `ModuleState`、`readState()`（调 `hm ctl boot`）、配置读写、音量校验 `checkProbe/checkResult` |
+| `Logcat.kt` | 崩溃日志抓取脚本拼装、动态窗口（初始 30s / 每崩 +10 / 封顶 120s）、固定 10KB 上限、包名固定 `com.android.systemui` |
+| `Snapshot.kt` | 界面 / 组件快照，`pinCopy` 防 `.part` ENOENT |
+| `Update.kt` / `Mirrors.kt` / `Downloader.kt` / `DownloadCache.kt` / `Installer.kt` | 更新检查（国内优先 Gitee）、下载、安装（KSU 用 `file://`）、清旧内测包 |
+| `McpService.kt` / `core/mcp/*` | MCP 服务（直接救砖等工具） |
+| `DaemonService.kt` / `ConfigBus.kt` | 守护 / 配置总线 |
+| `ModuleExport.kt` | 保存 / 导出挂载模块（调 `hm repack`） |
+| `SystemVersion.kt` | 系统版本指纹（Android 版本 + ROM 版本） |
+| `AppLog.kt` / `AppVersion.kt` / `BuildVariant.kt` | 应用日志 / 版本 / 构建变体 |
+
+## 页面与组件 {#ui}
+
+- `ui/App.kt`：`App()` 引导判定 + `MainScaffold`（底栏 + 导航）+ 全局状态（`state` / `rootOk` / `stateLoaded` / `busy`）。
+- `ui/OobePage.kt`：引导流程，5 步（欢迎 / 权限 / 协议 / 基础设置 / 完成），`ONBOARD_VERSION` 控制老用户重走。
+- `ui/HomePage.kt`：系统界面页 + 模块锁定态 `SystemUiLockedPage` + 顶栏胶囊 `SystemUiKillPill` + 操作守卫 `blockIfUnverified`。
+- `ui/MainPage.kt`：主页（自动替换 / 选包 / 配置项 / 开始测试）+ 运行状态日志区（过滚动不带动整页）。
+- `ui/VolumeTest.kt`：音量校验页（设置页入口保留，引导里已移除），走 `hm ctl check` 异步链路。
+- 二级页：`SettingsPage` / `UiSettingsPage` / `InterfaceSettingsPage` / `ConfigPage`（内容已注释保留骨架）/ `McpPage` / `DebugPage` / `AboutPage` / `AppLogPage` / `CachePage` / `UpdateStage` 等。
+- 弹层：官方 `GlassBottomSheet` 统一封装在 `ui/component/GlassSheet.kt`（`SnapshotSheet` / `RescuePickSheet` / `McpPage` 迁入）；顶栏自研按钮 / 胶囊在 `ui/component/glass/LiquidTopBarButton.kt`、`LiquidGlassPill.kt`，采样订阅靠 `samplingTick`。
+- UI 规范见 `/workspace/.codebuddy/rules/UI.md`（文案 `t("中","英")`、不许死控件 / 硬切、二级页无副标题、玻璃顶栏等）。
+
+## i18n 与约定 {#conv}
+
+- 所有文案 `t("中文", "English")`；应用语言与模块语言不联动（模块语言安装时定死）。
+- 日志 / 快照等临时文件放 `scripts/.work`（运行期目录，**不随包下发**，用之前要先确保目录存在——见 module.md 的坑）。
+- 更新日志写 `update.md` 顶部 `## latest`，规则见 `dev-docs/改之前先看.md`。
+
+## 改动记录（改前 → 改后） {#changes}
+
+### 2026-12-09 批（提交 `edda81f`）
+
+1. **弹层宿主**：改前自研 `SteppedSheet` 注册到项目自己的 `OverlayHostLayer`；改后换官方 `GlassBottomSheet`（依赖 miuix `Scaffold` 的 `dialogStates`），`MainActivity` 把 `Box` 换成透明 `Scaffold` 提供宿主 → 修复快照等面板「点入口没反应」。
+2. **玻璃弹层统一**：改前 `ui/component/SteppedSheet.kt`（471 行自研）；改后新增 `GlassSheet.kt`（136 行，官方面板 + 自绘 scrim `ScrimBackdrop.kt`），删除 `SteppedSheet.kt`。
+3. **系统界面页锁定态**：改前无锁定；改后无模块 / 作者非 XKspeed 时锁界面页（只锁这一页，底栏三页可切），后台校验、失败才弹锁、校验中不弹锁但拦截所有操作（`blockIfUnverified`）、通过才受理。锁图标带呼吸动画，居中偏上。
+4. **进页不闪锁**：改前 `rootOk=true` 后异步读 state，中间空 state 触发闪锁；改后加 `stateLoaded` 信号，校验完成才判锁定。
+5. **引导精简**：改前 6 步（含音量校验 + 模块校验）；改后 5 步，去掉音量校验 / 模块校验，`envReady` 只看 root，`ONBOARD_VERSION` 8→9，取消系统版本变化自动拉起重验。音量校验入口在设置页保留。
+6. **日志策略**：包名固定 `com.android.systemui`，窗口动态（30s 起 / +10 / 封顶 120s），大小固定 10KB，配置页入口注释 + 内容清空。
+7. **UI 细节**：锁图标 `align/offset` 从 `AnimatedVisibility` 的 content 移到它自身 modifier（BoxScope 内才生效）→ 修复图标贴顶被裁；玻璃按钮加 `samplingTick` 订阅滚动刷新采样。
+
+### 2026-12-09 追加（未提交）
+
+1. **界面页运行流水抄进 app.log**：改前 `Module.tailLog()` 只读 `action.out` 显示在状态卡、不写 app.log（`dbg_` 判定打点只能截图取）；改后 tailLog 返回前按「上次已写最后一行」做行级去重、只把新行 `AppLog.i("运行流水", …)` 抄进 app.log（INFO 级，默认可见），新一轮开始 `HomePage` 调 `resetTailLogCursor()` 重置游标。组件页仍走自己的 `drainToAppLog`（DEBUG 级）。
+   - 之所以不照搬组件页的按字节 `drain`：`action.out` 在模块侧，App 只能经 `hm ctl output` 取回尾部文本，没有本地文件可读长度/偏移。
+
+### 2026-12-12 批（未提交）
+
+1. **UI 风格开关（先接骨架）**：改前只有 miuix 一套主题；改后 `ThemeState` 增加 `uiStyle`（`0=miuix` 默认 / `1=iOS`，持久化键 `ui_style`），`UiSettingsPage` 在「主题模式」上方加一行「UI 风格」下拉。`MainActivity` 在 iOS 时于 `MiuixTheme` 内再包一层 `GlasmioTheme`，miuix 作为基础主题始终保留 → 现有页面不受影响，逐页迁移的 iOS 页面读 Glasmio/Material 主题。
+2. **接入 Glasmio**：按上游 README 走发布版 Maven 坐标 `io.github.neoruaa.glasmio:{scaffold,preference,icons}:0.1.6`（Maven Central 有制品），AAR 自带玻璃渲染 native → 宿主不需要 NDK `27.1`，也不用 `includeBuild` 源码。源码副本仍在 `source/Glasmio/` 供查 API。
+3. **图标目录**：`DebugPage` 新增「图标目录」入口 → `IconsPage`。改前列出全量 8087 个符号（太杂，分不出哪个能用）；改后换成 `ui/ios/CuratedIcons.kt` 里挑过的 96 个，按导航 / 操作 / 文件 / 设备 / 状态 / 声音 / 外观 / 数据八组展示，4 列网格 + 名称搜索 + 点击复制名称。
+   - 用 `SfIcon(systemName)`：无宿主字体时自动走 AAR 内置的 SFCompose assets，不需要打包 SF Pro。
+   - 新增图标先去 `SfSymbolCatalog` 核名字，目录里没有的会渲染成空白（`bug` 就没有，用 `ladybug` 代替）。
+4. **iOS 一级页外壳**：改前一级页只有 miuix 的玻璃顶栏 + 底栏；改后 `ui/ios/IosShell.kt` 提供 iOS 外壳——底部 `GlasmioNavigationBar`（`compactProgress` 由页面滚动累计位移驱动，向下滚收成 48dp 小胶囊，点胶囊或滚回顶部展开）、顶部 `GlasmioTopBar`（标题 + 右侧动作）。
+   - `MainScaffold` 里按 `ThemeState.uiStyle` 分支：iOS 时内容层挂 Glasmio `layerBackdrop` 供两条 bar 采样，滚动位移经 `nestedScroll` 累计；顶栏垫 `progressiveBlurBackdrop`，页面从它底下滚过去。
+   - 页面自己的大标题要收起，否则和外壳顶栏重复：`ScrollPage` 加 `showHeader`（false 时顶部留白 = 54dp 顶栏 + 状态栏，不画大标题与折叠顶栏），`HomePage` / `MainPage` / `SettingsPage` 透传。
+   - 顶栏动作与页面右上角那颗胶囊同门槛：系统界面页放「强制重启 + 界面设置」，设置页放主题入口，模块未校验通过时提示并拦下。
+
+### 2026-12-12 晚（iOS 外壳修正，未提交）
+
+1. **底栏换回 Miuix 图标**：`GlasmioNavigationBar` 的 `GlasmioTabItem.symbol` 写死 `SfSymbol`，接不了项目图标资源。改前用它 + SF Symbols；改后 `IosTabBar` 自绘——材质仍走 Glasmio `GlassSurface`，图标用 `GlassNavItem.icon`，尺寸走 `NavIconTuning`。
+2. **底栏宽度与收起位置**：改前铺满整行（100%），收起后居中；改后宽度 93%（与 Miuix 液态底栏一致）、展开高 58dp，收起 48dp 小胶囊贴 93% 容器左端。
+3. **顶栏补展开态**：改前 `ScrollPage` 传 `showHeader=false`，大标题被整个去掉，只剩一条小标题且一直显示；改后新增 `showTopBar`（只关折叠顶栏、保留大标题）、`iosTitle`（iOS 大字排版）、`onCollapse`（回传 0→1 收起进度）——大标题随内容滚动淡出，外壳顶栏标题按进度淡入，按 compact large title 大字号左对齐显示；顶栏模糊也随进度淡入。
+4. **顶栏重启键两段式确认**：改前 iOS 顶栏的刷新键直接 `killall`；改后第一次点图标变勾、3 秒不点自动退回、第二次点才执行，与页面右上角胶囊同一套门槛。
+5. **顶栏图标**：SF Symbols 换回 Miuix（`Update/Ok/Settings/Theme`），按钮材质仍用 `GlasmioIconButton`。
+
+### 2026-12-12 深夜（底栏/顶栏回归官方组件，未提交）
+
+1. **底栏换回官方 `GlasmioNavigationBar`**：改前 `ui/ios/IosShell.kt` 自绘 `IosTabBar`（`GlassSurface` + `GlassNavItem` + `NavIconTuning`），折叠态只有 `GlassSurface.onClick` 一条命中路径 → 收成小胶囊后点不动；展开态的图标尺寸/间距也与官方不一致。改后直接调官方 `GlasmioNavigationBar(items, compactProgress, compactSize = 48.dp, onExpand)`，点击、折叠动效、材质全部跟示例一致；`UI.md` 里「收起贴左 / 93% 宽」靠外层 `fillMaxWidth(IosBarWidthFraction)` 保持。
+2. **图标格式适配成 `SfSymbol` + 宿主 resolver**：`GlasmioTabItem.symbol` 只收 `SfSymbol`，改前因此放弃官方组件。改后按 README 的「宿主可以通过 `GlasmioIconResolver` 提供自己的矢量图标」新增 `ui/ios/HyperMountIcons.kt`：三个名字（`square.stack` / `square.3.layers.3d` / `gearshape`）指到 `ic_systemui_grid` / `ic_nav_component` / `ic_nav_settings_wrench`，其余名字返回 null 由库退回 Material 兜底。`App.kt` 用 `LocalGlasmioIconResolver` 提供它。
+3. **不再打包 SF Symbols 资源**：改前 `glasmio-icons` AAR 自带 72MB `assets/glasmio/sfcompose/*.sfc`；改后 `build.gradle.kts` 的 `androidResources.ignoreAssetsPattern` 追加 `*.sfc`，这些资源整类不进 APK（库类型仍在，只是不画 SF 字形）。同时删掉 `IconsPage.kt` / `CuratedIcons.kt` 与调试页「图标目录」入口。
+4. **顶栏两颗按钮合并**：改前自绘 `IosTopBar` 里并排两颗独立圆钮（`GlasmioIconButton` 各自一层 `GlassSurface`）→ 看起来是两个圆，不是一块胶囊。改后动作外包一层官方 `GlasmioToolbarActionGroup`（默认 `Merged`），两颗按钮共用一块可拉伸胶囊与同一套分离/合并动效。
+   - 没有整条换成 `GlasmioTopBar(CompactLargeTitle)`：那一档标题常显，而页面自己还留着一份大标题，两份会叠在一起；标题继续走 `IosTopBar` 的进度淡入（展开只留按钮），只把动作组换掉。
+5. **重启键图标**：改前用 `MiuixIcons.Symbol.Update`（和页面胶囊里的重启图标对不上）；改后换回自绘 `RebootIcon`（22dp），两段式确认的勾仍用 `MiuixIcons.Symbol.Ok`，两者之间用 `Crossfade` 过渡，不再硬切。
+6. **顶栏模糊盖住状态栏**：改前模糊层铺在外层 `Box` 里、那个 Box 自己带 `statusBarsPadding()` → 只糊 54dp，状态栏那条露着没糊。改后外层 Box 不再吃 inset，模糊层 `matchParentSize` 铺满「状态栏 + 54dp」，标题行单独套 `statusBarsPadding()`。
+7. **底栏回顶自动展开**：改前自己攒 `consumed.y` 判断折叠，滚到顶后再往下拉 `consumed.y` 恒为 0 → 永远收着回不来。改后三页的 `LazyListState` 提到 `MainScaffold`（`HomePage` / `MainPage` / `SettingsPage` 新增 `listState` 参数），改用官方 `rememberGlasmioNavigationScrollState(scrollState = 当前页)` 驱动 `compactProgress`，`atStart` 时下拉会直接展开；切页时 `navScroll.expand()` 也顺手展开。
+
+### 2026-12-12 深夜追加（底栏固定展开 / 玻璃浓度 / 组件预览页，未提交）
+
+1. **底栏取消收起**：改前 `compactProgress` 由 `rememberGlasmioNavigationScrollState` 驱动（向下滚收成小胶囊、回顶展开）；改后整套滚动驱动删掉（含 `nestedScroll` 连接、三页 `listState` 传参），`compactProgress` 恒为 0、`onExpand = {}` → 底栏一直保持撑开态，不再随滚动缩小。
+2. **接上 iOS 玻璃浓度**：改前 `GlasmioTheme` 只用默认 `GlassAppearance`（`glassDiffusion = 0.5f`），主题页「玻璃效果」只有 Miuix 的模糊强度；改后 `GlassEffectState` 增加 `diffusion`（0 = Clear / 0.5 = 原生默认 / 1 = Tinted，键 `ios_diffusion`），`MainActivity` 传进 `GlasmioTheme(appearance = GlassAppearance(glassDiffusion = …))`，主题页「玻璃效果」新增「玻璃浓度」滑杆（只在 UI 风格 = iOS 时展开，miuix 下不显示，避免点了没反应）。「重置」改为同时复位模糊强度与浓度。
+3. **基础组件预览页**：`DebugPage` 新增「组件」组 + 「基础组件预览」入口 → `Route.Components` / `ui/ios/GlasmioDemoPage.kt`。
+   - 面板模板读 `LocalBlurBackdrop`，没宿主会直接抛 `Blur glass must be hosted by the app backdrop provider`。**第一次修法（错误）：**`GlasmioBackdropProvider(backdrop)` + 根节点 `Modifier.layerBackdrop` 把含玻璃控件的整页录进采样层 → 玻璃采样到自己、每帧递归重绘，表现是页面进不去 / 黑屏且**没有崩溃日志**（不是异常，崩溃处理器抓不到）。**改后：**按官方 `GlasmioBackdropHost(sampledColor = groupedBackground)`，采样层只放一块纯色，页面内容全部画在 `overlayContent` 里，玻璃件永远不在被采样的那一层。用 Glasmio 的 `GlasmioCard` / `GlasmioSlider` / `GlasmioAdaptiveSlider` / `GlasmioGroupedList` + `GlasmioListRow` + `GlasmioSwitch` / `GlasmioBottomSheet` 摆出四类基础件，壳暂时仍是 Miuix `ScrollPage`；只做观感验证，定了再往正式二级页铺。
+
+### 2026-12-12 傍晚追加（滑杆形态 / 玻璃浓度 / 下拉组件）
+
+1. **滑杆统一「标题在卡外、滑杆裸放」**：改前 `SliderInputPreference` 把标题和滑杆一起塞进 `SectionCard`（主题页玻璃效果、界面设置监控时长 / 崩溃次数 / 崩溃阈值、设置页导出压缩等级），一行标题加一条滑杆就把卡撑得很高。改后新增 `BareSliderPreference`（`ui/components/SliderInput.kt`）：标题行（左侧标题 + 右侧数值，28dp 缩进）画在卡片外，滑杆以 `showTitle = false`、`insideMargin = 16dp` 裸放，上述 5 处全部换用它，原来的 `SectionCard` 只留真正的列表行。
+2. **玻璃浓度改成参考图形态**：改前是普通滑杆行；改后 `GlassDiffusionControl`（`UiSettingsPage.kt`）= 标题 + 一行「空心方块 · 滑杆 · 实心方块」+ 一句说明。滑杆用 `GlasmioSlider` 并局部包 `GlasmioTheme` 取它的配色；两个方块是自绘 `GlassGlyph`（空心 = 透明、实心 = 着色）。
+   - `GlasmioSlider` 在 0.1.6 制品里直接读 `LocalGlassBackdrop`（不像本地源码那样有 `emptyBackdrop()` 回退），miuix 页面里没有宿主 → 一展开「玻璃浓度」就抛 `Glass controls must be hosted by GlasmioBackdropHost or GlasmioBackdropProvider`。**改后：**滑杆那一行外面包 `GlasmioBackdropHost(sampledColor = colors.groupedBackground)`（官方注释里专指「滚动内容里的控件」，采样固定纯色、不采页面内容，不会递归），并用 `Modifier.height(40.dp)` 把宿主钉死——`LazyColumn` 项的高度约束是无限的，采样层 `fillMaxSize` 会被量成 0 高、滑块取不到色。
+3. **基础组件预览加下拉菜单**：`GlasmioDemoPage` 新增「下拉菜单」一组，`GlasmioMenu` + `GlasmioMenuItem(checked = …)`，点行从行上方弹出、选中项带勾。注意 Maven 上的 0.1.6 制品比本地源码旧，没有 `reserveCheckmarkSpace` 参数，按制品写。
+
+### 2026-12-12 夜间追加（iOS 风格页面全面改造）
+
+1. **基础层 `ui/ios/IosPage.kt`**：`IosPage`（官方 `GlasmioPinnedListPage`：折叠大标题 + 玻璃返回键 + 顶栏动作 + `LazyListScope` 内容）、`IosGroup`（可选小标题 + `GlasmioGroupedList` + 脚注）、`IosRow` / `IosSwitchRow` / `IosValueRow` / `IosActionRow`、`IosMenuRow`（`GlasmioMenu` 下拉）、`IosSliderRow`（卡外标题 + `GlasmioSlider`）、`IosGlassScope`（纯色 canvas backdrop 兜底）。
+2. **关键坑**：`GlasmioSwitch` / `GlasmioSlider` / `GlasmioCard` / `GlasmioMenu` 都会读 `LocalGlassBackdrop`，默认实现直接 `error(...)`。官方 `GlasmioPinnedListPage` 自带页面级宿主；一级页与自绘区域没有，必须套 `IosGlassScope`（`rememberCanvasBackdrop(groupedBackground)`，纯色、不采页面内容，不会递归）。`IosGroup` 内部已自动包一层，所以组内控件无需再管。
+3. **滑杆高度**：`GlasmioSlider` 自身 `.height(40.dp)`，但放在 `LazyColumn` 项里时宿主高度约束无限，采样层 `fillMaxSize` 会量成 0 高、滑块透明；`IosSliderRow` 固定 `height(40.dp)` 解决。
+4. **已改造页面**：`SettingsPage`（语言/压缩等级/运行/接口/关于/开发者）、`DebugPage`（新文件 `IosDebugPage.kt`）、`McpPage`、`UiSettingsPage`（主题）、`InterfaceSettingsPage`（配置）、`AboutPage`、`ThirdPartyLicensesPage`、`ConfigPage`、`DonatePage`；一级页 `HomePage` / `MainPage` 的「文件 / 设备」组换成 `IosGroup`，状态卡与日志区保持原实现。
+5. **模式**：miuix 风格一律走原分支（`if (主题 == iOS) { iOS 版; return }`），两套并存；原实现不动。
+6. **暂未改造**：`CachePage`（底部删除条依赖 `ScrollPage.overlay`）、`AppLogPage`（纯日志文本）、`PortingReferencePage`、`VolumeTest` / `OobePage`（引导流程独立骨架）。
+
+### 2026-12-12 夜间追加二（左右留白与持久化避让，未提交）
+
+1. **一级页卡片左右贴边**：改前 iOS 一级页（系统界面 / 组件 / 设置）走项目 `ScrollPage`，它的 `LazyColumn` 没有横向 `contentPadding`；`IosGroup` 里只有 `GlasmioGroupedList` 的行内 16dp，卡片背景直接顶到屏幕左右边缘，只有文字缩进。二级页因为 `GlasmioPinnedListPage` 自带 `horizontalContentPadding = 16dp` 所以正常 → 一级页与二级页、以及与 16dp 的大标题都不齐。
+   - **改后**：`IosPage.kt` 新增 `LocalIosPageHasHorizontalInset`（默认 `false`，`IosPage` 提供 `true`）。`IosGroup` / `IosSliderRow` / `IosFootnote` 读到 `false` 时自己补 16dp 横向留白，读到 `true` 时不再补（二级页不会变成 32dp）。组标题与脚注原本的 4dp 去掉，改成与卡片左沿对齐；滑杆标题的 4dp 同理。一级页共用的状态卡与 root 提示卡按 `iosStyle` 走 16dp（miuix 仍是 12dp）。
+   - `GlassDiffusionControl` 原本固定 16dp，在二级页里叠加成 32dp、比卡片还窄；改后同样读这个 local，二级页里不再补。
+2. **右上角按钮随状态栏上跳**：改前 iOS 外壳顶栏（`App.kt`）用 `Modifier.statusBarsPadding()`（可见性感知），进多任务 / 状态栏临时隐藏时顶部 inset 归零，界面页右上角的重启 + 设置按钮组整体上跳。改后换 `Modifier.stableStatusBarsPadding()`（`statusBarsIgnoringVisibility`），和底栏、大标题用同一套持久化口径，顶栏与模糊层高度都不再跟着系统栏显隐变。
+
+
+### 2026-12-12 夜间追加三（分组标题 / 开发者标题 / 下拉菜单宽度，未提交）
+
+1. **分组标题换成官方样式**：改前 `IosGroup` 的组标题是自写的 `IosTypography.footnote` + 次级灰，字号明显比基础组件页的 `GlasmioSectionTitle` 小一圈，设置页「运行 / 接口 / 关于」看着像一行小灰字而不是系统设置的组标题。改后直接用官方 `GlasmioSectionTitle`（body / 590 / 次级灰、自带 16dp 缩进、top 8 + bottom 6）；一级页外层已经补过 16dp，标题加 `offset(x = -16.dp)` 抵消，二级页（`LocalIosPageHasHorizontalInset = true`）不再抵消，两种页面都与卡片左沿对齐。
+2. **开发者选项补标题**：设置页最下方原来是一个无标题分组，现在与其他三组一致，`IosGroup(title = 开发者选项)`。
+3. **下拉菜单铺满整行**：改前 `GlasmioMenu` 默认 `PopupMenuWidth = 238.dp` 且贴锚点右沿展开，选择行本身是整卡宽，视觉上只有右边一截往下拉。改后 `IosMenuRow`（以及 `GlasmioDemoPage` 的示例）用 `onSizeChanged` 记录锚点行宽，`menuWidth = 行宽` + `alignToAnchorStart = true`，菜单与卡片同宽、从左沿展开。制品 0.1.6 里这两个参数都在（`javap` 核对过）。
+
+### 2026-12-12 夜间追加四（一级页标题 / 下拉展开源 / 关于页 / 顶栏材质与调参，未提交）
+
+1. **一级页组标题对齐**：上一版给一级页的 `GlasmioSectionTitle` 加了 `offset(x = -16.dp)`，把它拉到卡片左沿（16dp），而二级页是 32dp（卡片左沿 + 16dp），两边不一致。iOS 的组标题本来就该和卡片内文字同一条竖线，改后删掉 offset，一级页 = 外层 16 + 标题自带 16 = 32dp，与二级页完全一致。
+2. **下拉菜单展开源**：改前 `GlasmioMenu` 以整行作为 morph 源，展开/收起时整张卡被拉伸又压回；上一版误判成「菜单太窄」，把菜单改成整卡宽，方向反了。改后 `IosMenuRow` 自己画右侧值文本（`trailing`），用 `onGloballyPositioned` 拿它的窗口 `Rect` 传给 `externalAnchorBounds`，菜单只从「内测 / 正式版」这一截展开；`trailing` 非空时 `GlasmioListRow` 也不再画右侧箭头。`GlasmioDemoPage` 的示例同步。
+3. **关于页两行**：开发者行 `subtitle = 开发者` → `detail = 开发者`（右侧，与「代码与文档协助」同列），`showDisclosure = false` 去箭头，仍可点开平台选择；应用版本行版本号同样挪到 `detail`、去箭头，并且去掉打开 GitHub 的点击——版本号是只读信息。`IosRow` 为此新增 `showDisclosure` 参数（默认值与官方一致：`onClick != null && trailing == null`）。
+4. **顶栏按钮材质**：iOS 外壳顶栏 `IosTopBar` 原来直接把 `GlasmioToolbarActionGroup` 放进自绘 `Row`，没提供 `LocalGlassSurfaceStyle`，`GlasmioIconButton` 落到默认 `Standard` 材质，按压表现和 Miuix 液态钮一样。改后按官方 `GlasmioTopBar` 的做法包一层 `LocalGlassSurfaceBrightness = 1f` + `LocalGlassSurfaceStyle = Navigation` + `LocalContentColor`，按钮走导航玻璃材质，合并/分离与按压才是 Glasmio 那套。
+5. **顶栏按钮调参（调试页）**：新增 `ui/ios/IosTopBarTuning.kt`（`buttonSize / iconSize / trailingPadding / verticalOffset`，Compose 状态、实时生效、不持久化）。`IosTopBar` 的右边距与上下偏移、`App.kt` 三个 `GlasmioIconButton` 的 `size`、四处图标的 `Modifier.size` 全部读这套值。`IosDebugPage` 新增「顶栏按钮」组：四个滑杆 + 「导出 JSON」（点一下复制到剪贴板并 toast 出 JSON）+「恢复默认值」。
+
+### 2026-12-12 夜间追加五（滑杆回卡片 / 返回键换 miuix 资源，未提交）
+
+1. **滑杆加回卡片（miuix）**：`BareSliderPreference`（标题在卡外、滑杆裸放）改名 `CardSliderPreference`，内部改为 `SectionCard { SliderInputPreference(...) }`——标题、当前值、滑杆重新落在同一张卡里。调用点（设置页压缩等级、界面设置页监控时长 / 崩溃次数 / 崩溃阈值、主题页模糊强度）只改函数名，行为参数不变。
+2. **滑杆加回卡片（iOS）**：`IosSliderRow` 从「标题行 + 裸滑杆」改成 `IosGroup { Column(标题行 + 滑杆) }`，卡片圆角与底色由 `GlasmioGroupedList` 统一负责；卡内 16dp 内缩与 `GlasmioListRow` 的文字缩进一致。一级页（`LocalIosPageHasHorizontalInset = false`）由 `IosGroup` 自己补外层 16dp，二级页不重复补。
+3. **玻璃浓度控件**：`GlassDiffusionControl` 原来是「SmallTitle + 裸滑杆 + 说明」，现在 iOS 下用 `GlasmioSectionTitle` + `IosGroup`、miuix 下用 `SmallTitle` + `SectionCard`，滑杆与说明进卡；说明文字在 iOS 下换成 `IosTypography.footnote` + Glasmio 次级色。
+4. **返回键换 miuix 资源与尺寸**：改前 `IosPage` 直接用 `GlasmioPinnedListPage`，返回键是它内部写死的 `GlasmioIconButton` + `SfSymbol.ChevronBack`（细线、默认 44dp）。改后 `IosPage` 不再用 `GlasmioPinnedListPage`，改为用公开的 `GlasmioPageBody` + `GlasmioTopBar` 自己拼骨架（折叠曲线 `rememberGlasmioHeaderCollapseState`、滚动边缘 `rememberGlasmioHeaderScrollEdgeState`、`rememberLayerBackdrop`、大标题 item 与原来一致），`navigation` 换成新增的 `IosBackButton`：
+   - 图标固定 `R.drawable.ic_back`（与 miuix `GlassBackButton` 同一份实心厚箭头），18dp，左移 2dp 光学居中
+   - 圆钮 42dp（miuix 同值），顶栏 54dp 行内居中后再下移 2dp，落在 miuix 的 29dp 中心线
+   - 左边距 `16dp（顶栏内边距）+ 0.5dp = 16.5dp`（miuix 同值）
+   - 玻璃材质仍由 `GlasmioTopBar` 的 Navigation 样式提供，与右上角动作键同一套
+5. **顶部避让口径**：新骨架的顶栏与内容 padding 用 `stableStatusBarHeight()` / `stableNavigationBarHeight()`（持久化），状态栏临时隐藏时返回键与标题不跟着跳。
+
+### 2026-12-12 夜间追加六（iOS 弹层统一居中，未提交）
+
+1. **新增统一弹窗 `AppDialog`（`ui/ios/IosDialogs.kt`）**：一处写「标题 + 说明 + 内容 + 按钮表」，两套风格各自渲染。iOS 走 Glasmio 官方 `GlasmioAlertDialog`——屏幕居中、300dp 定宽、34dp 连续圆角、缩放淡入，1～2 个按钮并排、3 个及以上竖排；内容自动 `heightIn(320dp)` + 纵向滚动，窄卡 + 键盘弹起时不会把按钮挤出屏幕。miuix 继续用 `WindowDialog` + 文字按钮行，观感与改动前一致。弹窗是独立窗口，采不到页面 backdrop，统一用 `rememberCanvasBackdrop(分组底色)` 兜底，避免 Glasmio 的默认参数抛「必须由宿主提供」。
+2. **迁移的调用点**：关于页「选择平台」、缓存页「删除缓存」、系统界面页「音量键校验」与「开始测试」、组件页「开始测试」、设置页「日志目录」、界面设置页「增强救砖警告」、滑杆「数值输入」（重置 / 取消 / 保存三键竖排）、App 根层「保存为挂载模块」「上次崩溃」「这个包不能装」、快照面板「详情 / 重命名 / 删除」「打包中」。原来包在 `if (showXxx)` 里的弹窗改成常驻调用 + `visible`，iOS 的退出动画才不会被组合移除截断。
+3. **`MiuixDialog` 与等待框**：根层「需要 ROOT 权限」在 iOS 下改走 `AppDialog`，miuix 仍用自绘玻璃；「复制 APK」等待框 iOS 下换成无按钮的居中弹窗（只有进度圈 + 文案），不可返回 / 不可点外关闭。
+4. **底部面板两套并存**：`GlassSheet` 增加 `iosHeader` 与 iOS 分支，iOS 走 Glasmio 官方 `GlasmioBottomSheet`（grabber + 34dp 圆角 + 背景采样），miuix 仍是官方的 `GlassBottomSheet`（渐进模糊 + 液态玻璃标题行）。新增 `IosSheetHeader`（标题 + Glasmio 玻璃圆钮 + 常驻 `GlasmioSearchBar`），快照面板与救援选包面板各自传入；这两个面板按「列表型保留底部面板」处理，不做居中。
+
+### 2026-12-12 夜间追加七（玻璃浓度去赘述 / 滑杆背景 / 莫奈取色，未提交）
+
+1. **玻璃浓度去掉说明文本**：改前滑杆下面还有一句「“透明”更通透，“色调”可增加不透明度……」，卡里多一行解释，和同页的模糊强度卡也不对称。改后只留「玻璃浓度」标题行 + 滑杆（两端仍是空心 / 实心方块图示），标题按 `IosSliderRow` 的形态放进卡内。
+2. **滑杆区域背景异常**：改前滑杆外面套了一个 40dp 高的 `GlasmioBackdropHost(sampledColor = groupedBackground)`，这个宿主会在自己范围内 `background()` 铺一层不透明页面底色，画在卡片（`elevatedBackground`）上就是一块颜色不同的矩形。改后删掉这层宿主，滑杆直接放进 `IosGroup`，采样源用分组自带的 `IosGlassScope`（`rememberCanvasBackdrop`，只做采样、不铺底色）——与 `GlasmioDemoPage` 的形态一致。顺带删掉 miuix 分支与 `pageInset` 判断：该控件只在 iOS 下渲染。
+3. **iOS 色板接上莫奈取色**：改前 `GlasmioTheme` 只传 `isDark`，iOS 页面永远是固定的 `#F2F2F6` / 白，开了莫奈取色也只有 miuix 页面变色。改后新增 `ui/ios/IosGlassColors.kt` 的 `rememberIosGlassColors(isDark)`：莫奈关闭时返回 `defaultGlassColors(isDark)`（原样 iOS 灰白），莫奈开启时用 `MiuixTheme.colorScheme` 重建 `GlassColors`——页面底 `surface`、卡片 `surfaceContainer`、正文 `onSurface`、次级 `onSurfaceVariantSummary`、分隔线 `dividerLine`、强调色 `primary`、危险色 `error`。
+   - `MainActivity` 把它传给 `GlasmioTheme(colors = …)`，同时用 accent 生成配套 `colorScheme`（`glasmioColorScheme(isDark, accent)`），Material 侧的 primary 与玻璃面的强调色一致。
+   - `GlasmioDemoPage` 的内层 `GlasmioTheme` 同步传入同一份色板；主题页 `GlassDiffusionControl` 里那层只为取配色的内层 `GlasmioTheme` 一并删掉（外层已提供，且它会把莫奈色板重置回 iOS 默认）。
+
+### 2026-12-12 夜间追加八（按钮材质 / 卡片合并 / 快照面板 / 下拉栏，未提交）
+
+1. **开始测试按钮对齐底栏**：改前 `ActionCard` 走 miuix 的 `glassCapsule` / `frostedCapsule`（kyant 采样），iOS 底栏却是 `GlasmioNavigationBar`，两块玻璃不是同一套材质。改后 iOS 分支直接用 `GlasmioButton`（Large / 玻璃胶囊，文字强调色，「停止」用危险色），采样源用 `rememberCanvasBackdrop(groupedBackground)` 兜底（一级页没有页面级 Glasmio 宿主）。
+2. **配置页「全局常驻救砖」四张卡合成一张**：`IosSliderRow` 新增 `grouped = false`（不再自己套 `IosGroup`）与 `showTopSeparator`（卡内顶部补 0.5dp 分隔线）；守护时长 / 监控时长 / 崩溃次数三条滑杆跟两个开关一起放进同一张 `IosGroup`。
+3. **实时代码块背景对齐 iOS 卡片**：主页与组件页的状态卡（日志区就在里面）在 iOS 下用 `CardDefaults.defaultColors(color = LocalGlassColors.elevatedBackground)`，root 提示卡同样处理；miuix 仍是 `surfaceContainer`。
+4. **一级页卡片间距**：`IosGroup` 在 `LocalIosPageHasHorizontalInset = false` 时上下各补 5dp（相邻卡 10dp），二级页（`IosPage` 的 `spacedBy(10.dp)`）不再重复补。
+5. **主题页隐藏无效开关**：iOS 底栏固定是 `GlasmioNavigationBar`，「iOS 底栏」「底栏折射」两个开关没有实际效果，iOS 分支整组删除（miuix 分支保留）。
+6. **弹窗输入框换 iOS 样式**：新增 `ui/ios/AppInputs.kt` 的 `AppFieldGroup` / `AppTextField`——iOS 下走 `GlasmioAlertFieldGroup` + `GlasmioAlertTextField`（26dp 圆角、半透明底、52dp 行高），miuix 仍是原 `TextField`。替换保存为挂载模块（5 个字段）、日志目录手填、滑杆数值输入、MCP 自定义端口 / 令牌。
+7. **日志目录路径折叠**：`ui/util/PathLabel.kt` 的 `compactPathLabel` 只保留最后一级，前面用「…」，避免右侧文本把标题顶掉。
+8. **下拉栏对齐示例**：`IosMenuRow` 从「自绘值文本 + 窗口坐标当锚点」改成官方 `GlasmioPopUpButton`（值 + 上下箭头，点它从这一截展开），与示例页 `Menus › Pop-up Button` 一致；行本身不再整行可点。
+9. **快照面板标题行**：`IosSheetHeader` 改用官方 `GlasmioSheetTopToolbar`（标题 + 右侧圆钮，位置对齐示例 `Sheets › Sheet`），新增 `onClose`；快照面板只留「＋（记录快照）」和右上角的叉，搜索与长按加号入口收掉。进入多选改为长按列表任意一条（`SnapshotRow` 用 `combinedClickable`，长按后顺手选中该条）；关闭面板时一并退出多选。
+
+### 2026-12-12 夜间追加九（玻璃采样 / 显隐动画 / 下拉箭头 / 风格命名，未提交）
+
+1. **开始测试按钮接真采样源**：改前 `ActionCard` 的 iOS 分支用 `rememberCanvasBackdrop(groupedBackground)` 兜底——纯色画布模糊后还是纯色，看着是实心胶囊，「玻璃浓度」也看不出来。改后新增 `ui/ios/KyantBackdropAdapter.kt`，把 `ScrollPage` 传下来的 kyant `Backdrop`（录的是列表内容，操作条画在录制层之外，不会自采样）包成 Glasmio 的 `Backdrop`，`GlasmioButton` 直接采页面内容；拿不到时才退回画布。
+2. **iOS 条件显隐统一补动画**：配置页（开机记录日志 / 开机启动救砖 / 全局常驻救砖整卡 / 每次重启记录日志 / 守护时长 / 屏蔽系统救援 / 崩溃阈值）、主题页（种子色 / 调色风格 / 色彩规范）、组件页与系统界面页的 root 提示卡、设备信息卡、MCP 的令牌组、关于页的 App / 模块更新卡，全部从裸 `if` 改成 `AnimatedVisibility`（fadeIn + expandVertically / fadeOut + shrinkVertically）；LazyColumn 里原本 `if (cond) { item { … } }` 的改成 item 常驻、内容做动画。
+3. **iOS 重启确认动画复刻 HyperOS**：改前 `App.kt` 顶栏重启键用 `Crossfade` 切图标，两段式确认的勾只是原地淡入，像硬切。改后新增 `IosKillConfirmIcon`，照 `SystemUiKillPill` 的时序：图标缩小 + 糊掉淡出（0.55 / 9dp→11dp）、透明度降到 30% 时勾从 0.45 反相放大出现，退回时反向播放。
+4. **UI 风格选项改名**：`listOf("miuix", "iOS")` → `listOf("HyperOS", "iOS")`（主题页菜单与 HyperOS 分支的下拉各一处），索引不动。
+5. **iOS 下只留玻璃浓度**：iOS 主题页删掉「模糊强度」滑杆（该值只作用于 HyperOS 玻璃），保留「玻璃浓度」。
+6. **去掉列表右侧箭头**：`IosRow` 的 `showDisclosure` 默认由 `onClick != null && trailing == null` 改为 `false`，整份 iOS 列表不再画「›」，点击行为不变。
+7. **Pop-up Button 双箭头**：官方 `GlasmioPopUpButton` 用 SF Symbol 的 `chevron.up.chevron.down` 单字形，本项目字体只渲出一个。`IosMenuRow` 改为自绘 `UpDownChevrons`（10 × 14dp，两个 1.4dp 圆头 chevron），菜单仍走官方 `GlasmioMenu`，展开位置与动画不变。
+
+### 2026-12-12 夜间追加十（缓存占用 / 下拉箭头 / 关于页 / 弹窗高度 / sheet，未提交）
+
+1. **设置页显示缓存占用**：改前「缓存大小」只有标题，右侧空着。改后进页面扫一次 `Logcat.stageFiles()`，用 `Module.fmtSize` 折成 `12.3 MB` 挂在右侧（iOS 走 `IosRow.detail`，HyperOS 走 `ArrowPreference.summary`）。
+2. **下拉栏双箭头的实现换回官方件**：上一版自绘 `UpDownChevrons` 与示例仍有偏差。改后 `IosMenuRow` 直接用 `GlasmioPopUpButton`，并在 `HyperMountIcons` 的 resolver 里补 `chevron.up.chevron.down` → 18×18dp 画布（内容宽 9.2dp，两枚 1.6dp 圆头 chevron）。`.sfc` 被剥离时不再退回 Material 单箭头，位置、间距与示例 `Menus › Pop-up Button` 一致。
+3. **关于页 iOS 配色**：`AboutLogo` 新增 `iosStyle`——图标与「HyperMount」不再走 `textureBlur` 流光，直接取 `LocalGlassColors.content`（莫奈开启时就是主题正文色）；版本号取 `secondaryContent`。
+4. **关于页开发者行点不开弹窗**：改前 `AppDialog` 写在 iOS 分支 `return` 之后，永远不会组合。改后把「选择平台」整块移到分支判断之前，两种风格都能弹（iOS 居中 alert，HyperOS 仍是 `WindowDialog`）。
+5. **弹窗内容不再被高度截断**：`AppDialog` 的 iOS 正文去掉 `heightIn(max = 320.dp)`，只保留 `verticalScroll`。保存为挂载模块（5 个字段 + 保留 system.prop）最底部那行不再被切掉。
+6. **iOS 底部面板对齐示例**：
+   - `GlasmioBottomSheet` 补 `skipPartiallyExpanded = false`（两段式：先半屏、上滑撑满），`topBarBlurProgress` 按内容滚动 32dp 渐显，顶栏有模糊了；
+   - `IosSheetHeader` 的主操作（记录快照 ＋）挪到 `navigation` 槽（左上角），关闭叉固定右上角；`RescuePickSheet` 的关闭也从左上改成右上；
+   - 两颗圆钮加 `holdNoScroll()`（`detectDragGestures` 消费位移、不消费点击），按住拖动时面板不再跟着动。
+
+### 2026-12-12 夜间追加十一（下拉箭头回退，未提交）
+
+1. **下拉栏右侧又只剩一个箭头**：改前 `LocalGlasmioIconResolver` 只包在底栏的 `GlasmioNavigationBar` 外面，页面里的列表行不在作用域内，`GlasmioPopUpButton` 的 `chevron.up.chevron.down` 落到库自带的 Material 兜底（`startsWith("chevron.up")` → 单箭头 `KeyboardArrowUp`）。改后把 resolver 提到 `App.kt` 最外层的 `CompositionLocalProvider`（与 `LocalGlassBackdrop` 同级），底栏、列表行、下拉按钮、弹层共用一份；底栏那层只留 `IosGlassBackdrop`。
+2. **矢量画布改成 14 × 18**：PopUpButton 给图标槽的约束是 `size(width = 14.dp, height = 18.dp)`，Icon 按内在尺寸等比缩放，18 方形画布会被压成 14 见方、内容只剩 7.2dp 宽。改后 `ChevronUpDown` 的 `defaultWidth/Height` 与 viewport 都取 14 × 18，内容宽 9.2dp 居中，1:1 落进槽里。
+3. **双箭头中间留缝**：改前上 chevron 尾端 8.2、下 chevron 尾端 9.8，只差 1.6，正好被 1.6dp 的圆头描边吃掉，看着是一根连着的折线。改后上下尾端改到 7.2 / 10.8（相距 3.6，减掉两侧各 0.8 圆头，可见缝约 2dp），整组 2.6～15.4、中心仍在 18 高的正中。
+4. **组件预览页的 sheet 对齐示例**：改前 `GlasmioDemoPage` 的底部面板只有标题 + 两行、`fitContent = true`，既没有顶栏工具栏也没有模糊，和官方 `Sheets › Sheet` 差一截。改后照示例铺：
+   - `skipPartiallyExpanded = false`（两段式：半屏 → 上滑撑满）；
+   - `topBar` 换成 `GlasmioSheetTopToolbar`，右上角 `GlasmioSheetToolbarButton` 关叉；
+   - `topBarBlurProgress` 接 `rememberGlasmioHeaderScrollEdge(sheetListState)`，内容滚到标题行下面时模糊渐显；
+   - 内容换成 `LazyColumn`（制品里没有示例的 `GlasmioSheetCardList`），两组卡片、20 行列表，`contentPadding` 用 `LocalGlasmioSheetContentPadding` 让首项避开顶栏。
+
+
+### 2026-12-12 体积排查（未改产物逻辑）
+
+1. **debug 从 50MB 涨到 94MB 的来源**：联网拉依赖后跑通 release（R8 + minify + shrinkResources），`app-release.apk` 只有 **9.13 MB**（dex 5.71 / lib 2.93 / res 0.24 / assets 0.02），debug 是 **94 MB**（dex 82.8 / lib 2.9 / res 2.6）。差额几乎全在 dex：debug 不跑 R8，且 dex 在 APK 里是 store（不压缩）。
+2. **13.7MB 的 Material 图标不是我们引入的**：app 源码里 `material.icons` 0 处引用；是 `glasmio-icons:0.1.6` 的 `MaterialGlasmioIconResolver` 兜底 import 了 60 多个 `Icons.Default.*`（含只在 extended 里的 `AddToPhotos` / `ChevronLeft` / `SwapVert`），把整个 `material-icons-extended:1.7.8`（23,529 类）拖进 debug 包。直接 exclude 会让 Glasmio 里所有未接管的 SF Symbol 名字兜底时 `NoClassDefFoundError`，除非把它的图标名全部指到我们自己的 resolver。release 经 R8 + 混淆后这些类大部分被删，不影响正式包。
+3. **167MB 是增量打包残留**：那次 APK 的条目数据只占 93.6MB，central directory 却落在 167MB 处，中间约 74MB 是上一次构建留下的旧条目。删掉 `app-debug.apk` 后重新 assemble 立刻回到 94MB。结论：每次打包前先删旧 APK，不要直接覆盖。
