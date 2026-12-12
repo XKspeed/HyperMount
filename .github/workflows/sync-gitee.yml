@@ -114,12 +114,22 @@ jobs:
           payload="{\"access_token\":\"${GITEE_TOKEN}\",\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"body\":${BODY},\"target_commitish\":\"main\",\"prerelease\":${PRERELEASE}}"
 
           # 先查同名 release：存在就 PATCH（保留附件），不存在才 POST 新建。
-          code=$(curl -sS --max-time 25 -o /tmp/gitee_get.json -w "%{http_code}" \
-            "${api}/tags/${TAG}?access_token=${GITEE_TOKEN}" || echo 000)
+          # 注意不能用 /tags/${TAG}：Gitee 那个接口返回 tag 对象，没有 release 的 id，
+          # 会误判成「没有 release」而走 POST，撞上 400「该标签已经存在发行版」。
+          # 改用 /releases 列表按 tag_name 精确匹配，翻页取全。
           RID=""
-          if [ "$code" = "200" ]; then
-            RID=$(python3 -c "import json; d=json.load(open('/tmp/gitee_get.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || true)
-          fi
+          page=1
+          while [ "$page" -le 10 ]; do
+            code=$(curl -sS --max-time 25 -o /tmp/gitee_get.json -w "%{http_code}" \
+              "${api}/releases?access_token=${GITEE_TOKEN}&per_page=100&page=${page}" || echo 000)
+            [ "$code" = "200" ] || break
+            found=$(TAG="${TAG}" python3 -c 'import json,os; d=json.load(open("/tmp/gitee_get.json")); tag=os.environ["TAG"]; print(next((str(r.get("id","")) for r in d if isinstance(r,dict) and r.get("tag_name")==tag), "") if isinstance(d,list) else "")' 2>/dev/null || true)
+            if [ -n "$found" ]; then RID="$found"; break; fi
+            # 本页条数不足一页说明到头了
+            cnt=$(python3 -c "import json; d=json.load(open('/tmp/gitee_get.json')); print(len(d) if isinstance(d,list) else 0)" 2>/dev/null || echo 0)
+            [ "$cnt" -lt 100 ] && break
+            page=$((page + 1))
+          done
           if [ -n "$RID" ]; then
             echo "同名 release 已存在 (id=${RID})，更新元信息、保留现有附件"
             code=$(curl -sS --max-time 25 -o /tmp/gitee_create.json -w "%{http_code}" -X PATCH \

@@ -242,3 +242,8 @@
 ### 2026-12-12 夜间追加十四（二级页下拉双箭头）
 
 1. **二级页下拉仍只有一个箭头**：改前 `LocalGlasmioIconResolver` 的 `CompositionLocalProvider` 只包在 `MainScaffold`（主页）内部，二级页是 `NavDisplay` 的其他 entry、不在这层作用域里，`IosMenuRow` 的 `GlasmioPopUpButton` 拿不到 `chevron.up.chevron.down` 的自绘映射，退回 Material 单箭头（主页因在作用域内已是双箭头）。改后把 resolver 提升到 `App()` 顶层、包住整个 `Box { NavDisplay + OverlayHostLayer }`，主页与所有二级页共用同一份映射；删掉 `MainScaffold` 里重复的 resolver 注入（三个图标变量仍留给底栏 `navItems` 用）。映射逻辑与图标都没变，主页零回归。
+
+### 2026-12-12 夜间追加十五（Gitee release 查询接口用错）
+
+1. **同步依旧失败，`Create or update Gitee release` 报 400「该标签已经存在发行版」**：改前 `sync-gitee.yml` 查同名 release 用 `GET /tags/${TAG}`——Gitee 这个接口返回 tag 对象、**没有 release 的 id**，且本项目仓库可能压根没打 git tag（实测 `/tags/internal` 返回 404 HTML），于是 `RID` 恒为空 → 误判「没有 release」走 POST 新建 → 撞标签已存在 → 400，`Upload assets` 被跳过。该 bug 是上一批把「删整个 release 重建」改成「复用 release + PATCH」时引入的，从 `Build Internal #47` 起同步从没成功过（#47 还叠了 `sync_module` 类型问题，#48/#49 纯是这个）。改后用 `GET /releases` 列表按 `tag_name` 精确匹配拿 id、带翻页：实测 `/releases` 返回 `internal` 的 id=1442989，匹配逻辑本地验证 `internal`→1442989、不存在→空（走新建）。YAML、bash 语法、`run` 块嵌入的 python（改单行避免顶格破坏 YAML）均已校验。
+2. **模块日志**：CI 配置修复按规约不进 `update.md`。
