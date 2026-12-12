@@ -79,8 +79,11 @@ import com.xkspeed.HyperMount.ui.ios.IosRow
 import com.xkspeed.HyperMount.ui.ios.IosValueRow
 import com.xkspeed.HyperMount.ui.ios.IosGlassScope
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
+import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonDefaults
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioCard
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
@@ -584,29 +587,33 @@ private fun IosUpdateButton(label: String, onClick: () -> Unit) {
     }
 }
 
-/** iOS 更新卡进度条：底色浅强调色，进度条深强调色，标签居中。 */
+/**
+ * iOS 更新卡进度条：和 idle 那颗 [GlasmioButton] 同一套玻璃胶囊外壳，
+ * 只是不可点、内部按进度填充。避免下载时从玻璃按钮突然变成一个普通色块
+ * （那是 miuix 那套观感，在 iOS 风格里会「露馅」）。
+ */
 @Composable
 private fun IosUpdateProgress(
     label: String,
     progress: Float,
     colors: GlassColors,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .clip(g2Shape(16.dp))
-            .background(colors.accent.copy(alpha = 0.12f)),
-        contentAlignment = Alignment.Center,
+    GlassSurface(
+        modifier = Modifier.fillMaxWidth().height(GlasmioButtonDefaults.LargeHeight),
+        shape = Capsule(),
     ) {
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight()
-                .fillMaxWidth(progress)
-                .background(colors.accent.copy(alpha = 0.32f)),
-        )
-        Text(label, style = IosTypography.headline, color = colors.content)
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            // 进度填充：同样裁成胶囊，只从左往右长；和玻璃外壳同心同高
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .fillMaxWidth(progress)
+                    .clip(Capsule())
+                    .background(colors.accent.copy(alpha = 0.32f)),
+            )
+            Text(label, style = IosTypography.headline, color = colors.content)
+        }
     }
 }
 

@@ -229,3 +229,12 @@
 
 1. **改前**：内测 `build-internal.yml` 打完包后调用 `sync-gitee.yml`，后者固定「删掉 Gitee 同名 release 再重建」，把 GitHub release 上所有资产（含为保链接而保留的上一版模块包）无条件全量重传。模块端明明没更新，Gitee 上的模块附件也被删了又传，App 内测通道反复收到模块更新提示；且旧 release 删失败时同 tag 新建会撞车（之前那次 CI 失败的根因）。
 2. **改后**：`build-internal.yml` 的 build job 暴露 `sync_module` output（`target != '1' && module_changed != '0'`），传给 sync-gitee。`sync-gitee.yml` 不再删整个 release，改为复用同名 release（存在 PATCH 元信息、不存在才 POST），附件按名覆盖：先拉现有附件列表，同名先删再传。`sync_module=false` 时模块包既不删也不传、Gitee 上那份原样保留；其余资产（APK）照常覆盖。`replace` 入参保留兼容调用方但已无删除逻辑。正式版调用不传该参数（默认 true），行为不变。
+
+### 2026-12-12 夜间追加十三（iOS 更新卡进度态玻璃化）
+
+1. **iOS 更新卡点击后进度条露馅**：改前 `IosUpdateCard` 的 idle / 安装 / 重试 / 打开态都是 `GlasmioButton` 玻璃胶囊，唯独 `Probing`/`Downloading` 态的 `IosUpdateProgress` 是自绘普通色块（`Box` + `g2Shape(16.dp)` + 半透明 accent），观感与 miuix 那套进度条一致，点「下载」后在 iOS 风格里突然变回 HyperOS 观感。改后 `IosUpdateProgress` 用 `GlassSurface(shape = Capsule())` 做外壳，高度取 `GlasmioButtonDefaults.LargeHeight`（50dp）与 idle 按钮精确一致，内部进度填充同样裁成 `Capsule`、按 `fillMaxWidth(progress)` 从左铺、百分比居中。进度态与按钮态共用同一套玻璃材质和形状，不再露馅。`Capsule` 来自 `com.kyant.shapes`（不是 glasmio.glass 包）。HyperOS 分支原样不动。
+
+### 2026-12-12 CI：修复内测 Gitee 同步未触发
+
+1. **改前**：`sync-gitee.yml` 的 `sync_module` 入参定义为 `type: boolean`，`build-internal.yml` 把 build job 的 `sync_module` output 传进去。只打 App 时该 output 求值为 `false`，GitHub 评估 reusable workflow 入参时报 `Unexpected value 'false'`，整个 `sync-gitee` job 在初始化阶段就失败、根本没创建，内测 release 附件/tag 没同步到 Gitee（但内测包本身已发到 GitHub，代码镜像 `Mirror main to Gitee` 不受影响仍是 success）。注意这和上传超时 `--max-time 720→1200` 无关——超时只在上传步骤内生效，job 都没起来时根本走不到。
+2. **改后**：`sync_module` 入参改为 `type: string`、默认值 `'true'`；output 求值出的字符串 `'false'`/`'true'` 正常传入，脚本里 `$SYNC_MODULE != "true"` 的字符串比较原样兼容。正式版调用不传该参数走默认 `'true'`，行为不变。

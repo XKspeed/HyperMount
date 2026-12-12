@@ -36,10 +36,10 @@ on:
         type: string
         default: 'update.json'
       sync_module:
-        description: '是否把模块包同步到 Gitee。内测模块无更新时传 false，保留 Gitee 上已有附件不动'
+        description: '是否把模块包同步到 Gitee。传字符串 true/false（不能用 boolean：needs.*.outputs 求值出的 false 会被判定为 Unexpected value）。内测模块无更新时传 false，保留 Gitee 上已有附件不动'
         required: false
-        type: boolean
-        default: true
+        type: string
+        default: 'true'
     secrets:
       GITEE_TOKEN:
         description: 'Gitee 私人令牌（需 projects + releases 权限）'
