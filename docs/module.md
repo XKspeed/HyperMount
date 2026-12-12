@@ -92,3 +92,10 @@
 
 1. **开机日志从单实例锁排除**：改前 `do_capture()`（开机抓 60 秒）用 `take_lock(0)` 占住 `logd.lock`，救砖 stream 的 `do_stream()` 要 `take_lock(5000)` 抢同一把锁；开机 capture 占锁期间 stream 抢不到就直接退出、`fatal_cnt` 恒为 0。改后 `do_capture()` 不再取锁，照旧靠 `logd.preempt` 标记让位（stream 写标记、capture 提前收尾），dump/stream 之间仍用锁互斥。此为独立修正，**非 Magisk 救砖不触发的根因**（同一份 C 在 KSU 能救）。
 2. **模块日志**：`## latest` 新增「修复开机日志挤占救砖抓取」覆盖第 1 项。
+
+### 2026-12-12 批（未提交）
+
+1. **占位 APK 从 0 字节换成 112 字节空壳**：改前 `module/main/system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk` 是 0 字节，部分安装器会跳过 0 字节文件、导致 `step_ui_apk()` 的捞旧分支（`fsize(p)==0`）失效；改后换成一份 112 字节、含空 `assets/` 的最小 zip 结构占位 APK。
+2. **占位判定阈值跟着换**：改前 `install.c` 的 `step_ui_apk()` 把 0 字节当「没放真界面」，只有 `fsize(p)==0` 才去 `live` 目录捞回旧真界面、`fsize(p)>0` 即放行；改后定义 `PLACEHOLDER_APK_SIZE 112`，`fsize(p)<=112` 视为占位（捞旧 / 仍占位则 abort），`>112` 才算真界面。关键：不能让 112 字节被当成合格界面放行，否则挂空壳上去会黑屏。
+3. **实测三场景本地通过**（host gcc 编译 `hm install`）：占位+无旧 → abort(2)；占位+旧有真 APK(5023B) → 捞回、返回 0、内容一致；用户真 APK(8014B) → 直接通过。`/data/adb/modules/systemui_mount` 为模拟路径，测后已清理。
+4. **模块日志**：`## latest` 的「优化模块升级保留界面」覆盖第 1–2 项。

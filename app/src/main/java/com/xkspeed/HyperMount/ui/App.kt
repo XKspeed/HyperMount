@@ -994,6 +994,16 @@ fun App() {
         }
     }
 
+    // 图标矢量兜底挂在整个导航的最外层：主页、二级页、弹层都走这一份。
+    // 之前只包在 MainScaffold 内，二级页（NavDisplay 的其他 entry）不在作用域里，
+    // 下拉按钮的 `chevron.up.chevron.down` 映射不到就退回 Material 单箭头。
+    val navSystemUiIcon = ImageVector.vectorResource(R.drawable.ic_systemui_grid)
+    val navComponentIcon = ImageVector.vectorResource(R.drawable.ic_nav_component)
+    val navSettingsIcon = ImageVector.vectorResource(R.drawable.ic_nav_settings_wrench)
+    CompositionLocalProvider(
+        LocalGlasmioIconResolver provides
+            rememberHyperMountIconResolver(navSystemUiIcon, navComponentIcon, navSettingsIcon),
+    ) {
     Box(Modifier.fillMaxSize()) {
     NavDisplay(
         backStack = backStack,
@@ -1439,6 +1449,7 @@ fun App() {
     // 根层弹层：放在 NavDisplay 之后，任何路由（含二级页）都能用
     com.xkspeed.HyperMount.ui.component.OverlayHostLayer()
     }
+    } // CompositionLocalProvider(LocalGlasmioIconResolver)
 
     // 没有 root：直接给两个选择 别让用户点进一堆"操作失败"
     if (showRootDialog && ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
@@ -1643,10 +1654,8 @@ private fun MainScaffold(
     CompositionLocalProvider(
         LocalIsWideScreen provides shouldShowSplitPane(),
         LocalGlassBackdrop provides standardBarBackdrop,
-        // 图标矢量兜底要挂在最外层：底栏、列表行、下拉按钮、弹层全都走这一份。
-        // 只包底栏的话，下拉按钮的 `chevron.up.chevron.down` 会退回 Material 单箭头
-        LocalGlasmioIconResolver provides
-            rememberHyperMountIconResolver(systemUiIcon, componentIcon, settingsIcon),
+        // 图标矢量兜底（LocalGlasmioIconResolver）已提升到 App() 顶层包住整个导航，
+        // 主页与二级页共用同一份，这里不再重复注入。
     ) {
         // 底栏是浮在内容上的（内容延伸到它后面 玻璃采样才有东西）
         // 所以不走 Scaffold 的 bottomBar —— 那会把内容顶开 玻璃后面就是空背景

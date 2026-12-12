@@ -149,7 +149,12 @@ static int conf_get(const char *file, const char *key, char *out, size_t n) {
 
 /* ---------------- 安装步骤 ---------------- */
 
-/** 界面 APK：0 字节就从已安装目录捞回来；仍然 0 字节则中止 */
+/* 包内占位 APK 的固定大小：只有它（以及更小的残留）算「没放真界面」，
+   升级时据此从已安装目录捞回用户之前放的真界面，省得每次重新找 APK。
+   真 SystemUI APK 几十 MB，远大于它，不会被误判成占位。 */
+#define PLACEHOLDER_APK_SIZE 112
+
+/** 界面 APK：包里是占位就从已安装目录捞回真界面；仍然占位则中止 */
 static int step_ui_apk(int *kept) {
     char p[PATH_MAX], old[PATH_MAX];
     jp(p, sizeof p, moddir, "system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk");
@@ -159,13 +164,13 @@ static int step_ui_apk(int *kept) {
     if (slash) *slash = 0;
     mkdirs(dir);
 
-    if (fsize(p) == 0 && modid[0]) {
+    if (fsize(p) <= PLACEHOLDER_APK_SIZE && modid[0]) {
         jp(old, sizeof old, live, "system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk");
-        if (fsize(old) > 0) {
-            if (copy_file(old, p) == 0 && fsize(p) > 0) *kept = 1;
+        if (fsize(old) > PLACEHOLDER_APK_SIZE) {
+            if (copy_file(old, p) == 0 && fsize(p) > PLACEHOLDER_APK_SIZE) *kept = 1;
         }
     }
-    return fsize(p) > 0 ? 0 : 1;
+    return fsize(p) > PLACEHOLDER_APK_SIZE ? 0 : 1;
 }
 
 /** 救砖包 / system.prop：包里没有、旧模块里有，就捞回来 */

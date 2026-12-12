@@ -238,3 +238,7 @@
 
 1. **改前**：`sync-gitee.yml` 的 `sync_module` 入参定义为 `type: boolean`，`build-internal.yml` 把 build job 的 `sync_module` output 传进去。只打 App 时该 output 求值为 `false`，GitHub 评估 reusable workflow 入参时报 `Unexpected value 'false'`，整个 `sync-gitee` job 在初始化阶段就失败、根本没创建，内测 release 附件/tag 没同步到 Gitee（但内测包本身已发到 GitHub，代码镜像 `Mirror main to Gitee` 不受影响仍是 success）。注意这和上传超时 `--max-time 720→1200` 无关——超时只在上传步骤内生效，job 都没起来时根本走不到。
 2. **改后**：`sync_module` 入参改为 `type: string`、默认值 `'true'`；output 求值出的字符串 `'false'`/`'true'` 正常传入，脚本里 `$SYNC_MODULE != "true"` 的字符串比较原样兼容。正式版调用不传该参数走默认 `'true'`，行为不变。
+
+### 2026-12-12 夜间追加十四（二级页下拉双箭头）
+
+1. **二级页下拉仍只有一个箭头**：改前 `LocalGlasmioIconResolver` 的 `CompositionLocalProvider` 只包在 `MainScaffold`（主页）内部，二级页是 `NavDisplay` 的其他 entry、不在这层作用域里，`IosMenuRow` 的 `GlasmioPopUpButton` 拿不到 `chevron.up.chevron.down` 的自绘映射，退回 Material 单箭头（主页因在作用域内已是双箭头）。改后把 resolver 提升到 `App()` 顶层、包住整个 `Box { NavDisplay + OverlayHostLayer }`，主页与所有二级页共用同一份映射；删掉 `MainScaffold` 里重复的 resolver 注入（三个图标变量仍留给底栏 `navItems` 用）。映射逻辑与图标都没变，主页零回归。
