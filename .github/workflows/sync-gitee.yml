@@ -100,14 +100,33 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          OLD=$(curl -fsS --max-time 20 \
-            "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" \
-            | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('id','') if isinstance(d,dict) else '')" || true)
+          api="https://gitee.com/api/v5/repos/${OWNER}/HyperMount"
+          # 不用 -f：失败时要把 Gitee 返回体打出来，否则只有 exit 22 无从排查
+          lookup() {
+            curl -sS --max-time 20 -o /tmp/gitee_old.json -w "%{http_code}" \
+              "${api}/tags/${TAG}?access_token=${GITEE_TOKEN}" || echo 000
+          }
+          code=$(lookup)
+          OLD=""
+          if [ "$code" = "200" ]; then
+            OLD=$(python3 -c "import json; d=json.load(open('/tmp/gitee_old.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || true)
+          fi
           if [ -n "$OLD" ]; then
             echo "删除旧 release ${TAG} (id=${OLD})"
-            curl -fsS --max-time 20 -X DELETE \
-              "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases/${OLD}?access_token=${GITEE_TOKEN}" \
-              || echo "::warning::旧 release 删除失败"
+            # Gitee 偶发 5xx / 超时，重试三次；删除失败后面会改成更新而不是硬失败
+            ok=0
+            for attempt in 1 2 3; do
+              code=$(curl -sS --max-time 30 -o /tmp/gitee_del.json -w "%{http_code}" -X DELETE \
+                "${api}/releases/${OLD}?access_token=${GITEE_TOKEN}" || echo 000)
+              if [ "$code" = "204" ] || [ "$code" = "200" ]; then
+                echo "  删除成功 HTTP ${code}"
+                ok=1
+                break
+              fi
+              echo "  第 ${attempt} 次删除失败 HTTP ${code}: $(head -c 200 /tmp/gitee_del.json)"
+              [ "$attempt" -lt 3 ] && sleep 5
+            done
+            [ "$ok" = "1" ] || echo "::warning::旧 release 删除失败，创建步骤会改为更新"
           else
             echo "Gitee 上没有同名 release，跳过删除"
           fi
@@ -119,13 +138,34 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
+          api="https://gitee.com/api/v5/repos/${OWNER}/HyperMount"
           BODY=$(python3 -c "import json,sys; print(json.dumps(sys.stdin.read()))" < /tmp/gitee-notes.md)
-          RESP=$(curl -fsS --max-time 25 -X POST \
-            "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases" \
-            -H "Content-Type: application/json;charset=UTF-8" \
-            -d "{\"access_token\":\"${GITEE_TOKEN}\",\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"body\":${BODY},\"target_commitish\":\"main\",\"prerelease\":${PRERELEASE}}")
-          RID=$(echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('id',''))")
-          [ -n "$RID" ] || { echo "::error::创建 Gitee release 失败: ${RESP}"; exit 1; }
+          payload="{\"access_token\":\"${GITEE_TOKEN}\",\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"body\":${BODY},\"target_commitish\":\"main\",\"prerelease\":${PRERELEASE}}"
+
+          # 旧 release 没删掉时同名 POST 会被 Gitee 拒绝（curl -f 只报 exit 22）。
+          # 这里先查一次：存在就 PATCH 更新，不存在才 POST 新建。
+          code=$(curl -sS --max-time 25 -o /tmp/gitee_get.json -w "%{http_code}" \
+            "${api}/tags/${TAG}?access_token=${GITEE_TOKEN}" || echo 000)
+          RID=""
+          if [ "$code" = "200" ]; then
+            RID=$(python3 -c "import json; d=json.load(open('/tmp/gitee_get.json')); print(d.get('id',''))" 2>/dev/null || true)
+          fi
+          if [ -n "$RID" ]; then
+            echo "同名 release 仍在 (id=${RID})，改为更新"
+            code=$(curl -sS --max-time 25 -o /tmp/gitee_create.json -w "%{http_code}" -X PATCH \
+              "${api}/releases/${RID}" -H "Content-Type: application/json;charset=UTF-8" \
+              -d "$payload" || echo 000)
+          else
+            code=$(curl -sS --max-time 25 -o /tmp/gitee_create.json -w "%{http_code}" -X POST \
+              "${api}/releases" -H "Content-Type: application/json;charset=UTF-8" \
+              -d "$payload" || echo 000)
+          fi
+          if [ "$code" != "200" ] && [ "$code" != "201" ]; then
+            echo "::error::创建/更新 Gitee release 失败 HTTP ${code}: $(head -c 500 /tmp/gitee_create.json)"
+            exit 1
+          fi
+          RID=$(python3 -c "import json; d=json.load(open('/tmp/gitee_create.json')); print(d.get('id',''))" 2>/dev/null || true)
+          [ -n "$RID" ] || { echo "::error::创建/更新成功但没拿到 release id"; exit 1; }
           echo "Gitee release id=${RID}"
           echo "RID=${RID}" >> "$GITHUB_ENV"
 
@@ -159,7 +199,8 @@ jobs:
             done
             [ "$ok" = "1" ] || { echo "::warning::${name} 上传失败"; fail=1; }
           done
-          [ "$fail" = "0" ] || echo "::warning::有资产没传到 Gitee，国内下载会回落到 GitHub"
+          # 用户要求这条链路必须可用：资产没传上去就直接失败，别再悄悄降级
+          [ "$fail" = "0" ] || { echo "::error::有资产没传到 Gitee，国内下载会回落到 GitHub"; exit 1; }
 
       - name: Push code and tags to Gitee
         env:
