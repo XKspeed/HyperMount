@@ -1,14 +1,14 @@
 {
-  "versionCode": 48,
+  "versionCode": 49,
   "versionName": "1.5.1-debug",
-  "buildTime": 1797086449945,
-  "buildId": "51",
+  "buildTime": 1797088978331,
+  "buildId": "52",
   "url": "https://github.com/XKspeed/HyperMount/releases/download/internal/HyperMount-internal.apk",
   "changelog": "新增强制重启系统界面\n新增MCP直接救砖\n新增模块包下载后选择打开方式\n新增保存为挂载模块\n新增导出无日志挂载模块\n新增每次重启记录崩溃日志\n新增引导页权限与基础设置\n新增组件手动回滚\n新增界面与组件快照\n新增开发者选项\n新增系统界面页无模块锁定态\n新增运行流水写入应用日志\n新增 UI 风格切换\n新增 iOS 风格界面外壳\n新增顶栏按钮调试\n新增缓存占用显示\n修复下载更新后仍提示更新\n修复开始测试偶发启动失败\n修复日志输出偶发停住\n修复下载未安装后重复提示更新\n修复首次启动更新提示只报一端\n修复添加界面与测试包时读取失败\n修复指定救砖组件后仍回滚预装版\n修复组件快照入口点击无反应\n修复进入界面页闪一下锁定\n模块更新直接拉起 KernelSU 安装\n更新检查在国内优先走 Gitee\n新增中文界面国内下载源\n优化更新包下载速度\n组件页增强判定改为恒开\n抓取窗口随崩溃次数自动延长\n改进应用UI\n日志大小判定固定 10KB\n改进应用流水日志\n优化音量键校验\n崩溃后自动恢复组件\n组件页只接受组件安装包\n降低守护运行时的后台耗电\n统一更新包与发布资产命名\n模块控制改为直连二进制\n移除语言设置与模块的联动\n移除无用图片资源\n移除引导中的音量校验与模块校验\n校验通过后才受理界面页操作",
   "moduleVersionCode": 19,
-  "moduleVersionName": "1.6.1-debug.48",
+  "moduleVersionName": "1.6.1-debug.52",
   "moduleUrl": "https://github.com/XKspeed/HyperMount/releases/download/internal/SystemUI_mount-internal.zip",
-  "moduleChangelog": "新增正式挂载模块重打包脚本\n新增每次重启记录崩溃日志\n锁定模块语言为安装时系统语言\n新增模块署名提示\n修复更新模块后导出脚本丢失\n修复音量键校验读不到按键\n修复升级后模块文案变成字段名\n修复开机日志挤占救砖抓取\n优化模块安装包体积\n统一运行日志时间格式\n优化安装日志缩进\n统一日志抓取避免重复记录\n优化模块卡片时间格式\n减少常驻守护的资源占用\n移除模块内的 shell 脚本",
-  "sha256": "56729fd59c53cbba82fddc49f888c87ea5b7bd5a59360e0fb749a8b0e4632b07",
-  "moduleSha256": "1c97d608e734a65c8f97dc29476adc157df48d498747b321fca88a83df869701"
+  "moduleChangelog": "新增正式挂载模块重打包脚本\n新增每次重启记录崩溃日志\n锁定模块语言为安装时系统语言\n新增模块署名提示\n修复更新模块后导出脚本丢失\n修复音量键校验读不到按键\n修复升级后模块文案变成字段名\n优化模块升级保留界面\n修复开机日志挤占救砖抓取\n优化模块安装包体积\n统一运行日志时间格式\n优化安装日志缩进\n统一日志抓取避免重复记录\n优化模块卡片时间格式\n减少常驻守护的资源占用\n移除模块内的 shell 脚本",
+  "sha256": "c4bbd1e748bf1e614d689aa65f424ed449eca6508681352af84baf3e58c2c089",
+  "moduleSha256": "fe9a95918f915f6710eb98696f57e2856d5dd016e9bb6c7b08bf19408d38ad00"
 }
