@@ -16,7 +16,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material3.Text
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -67,6 +69,7 @@ import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.effect.BgEffectBackground
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
 import com.xkspeed.HyperMount.ui.ios.AppDialog
+import io.github.neoruaa.glasmio.core.GlassColors
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import com.xkspeed.HyperMount.ui.ios.AppDialogButton
 import com.xkspeed.HyperMount.ui.ios.AppDialogRole
@@ -74,7 +77,12 @@ import com.xkspeed.HyperMount.ui.ios.IosGroup
 import com.xkspeed.HyperMount.ui.ios.IosPage
 import com.xkspeed.HyperMount.ui.ios.IosRow
 import com.xkspeed.HyperMount.ui.ios.IosValueRow
+import com.xkspeed.HyperMount.ui.ios.IosGlassScope
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import io.github.neoruaa.glasmio.ui.GlasmioCard
 import com.xkspeed.HyperMount.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
@@ -224,8 +232,7 @@ fun AboutPage(
                     exit = fadeOut() + shrinkVertically(),
                 ) {
                     val rel = latest ?: return@AnimatedVisibility
-                    UpdateCard(
-                        backdrop = backdrop,
+                    IosUpdateCard(
                         headline = "v${Update.label(rel)}",
                         subline = if (channel == UpdateChannel.INTERNAL) {
                             val built = Update.buildTimeLabel(rel)
@@ -250,8 +257,7 @@ fun AboutPage(
                     exit = fadeOut() + shrinkVertically(),
                 ) {
                     val rel = moduleLatest ?: return@AnimatedVisibility
-                    UpdateCard(
-                        backdrop = backdrop,
+                    IosUpdateCard(
                         headline = t("模块 v${Update.moduleLabel(rel)}", "Module v${Update.moduleLabel(rel)}"),
                         subline = null,
                         notes = Update.moduleChangelogLines(rel),
@@ -443,6 +449,165 @@ fun AboutPage(
         }
     }
 
+}
+
+/**
+ * iOS 风格的更新卡片：与设置页各分组同一套玻璃卡 + Glasmio 按钮。
+ *
+ * 状态机与 [UpdateCard] 完全一致（说明 → 探测 → 下载进度 → 安装/打开），
+ * 只是材质与排版换成 Glasmio：`IosGlassScope` 提供玻璃宿主，`GlasmioCard`
+ * 是圆角玻璃卡，按钮走 `GlasmioButton`，文字走 iOS 排版与取色。
+ */
+@Composable
+private fun IosUpdateCard(
+    headline: String,
+    subline: String?,
+    notes: List<String>,
+    emptyNote: String,
+    stage: UpdateStage,
+    idleAction: String,
+    onAction: () -> Unit,
+    onOpenInstaller: (String) -> Unit = {},
+    onOpenSaved: (String) -> Unit = {},
+    failedAction: String,
+) {
+    val colors = LocalGlassColors.current
+
+    // 与原卡同一套进度动画：分段回调补线性插值，状态切换不跳满
+    val target = when (stage) {
+        is UpdateStage.Downloading -> stage.progress.coerceIn(0f, 1f)
+        is UpdateStage.ReadyToInstall,
+        is UpdateStage.Saved -> 1f
+        else -> 0f
+    }
+    val fill by animateFloatAsState(
+        targetValue = target,
+        animationSpec = tween(durationMillis = 420, easing = LinearEasing),
+        label = "iosUpdateFill",
+    )
+
+    // 失败 / 待安装 / 已保存整卡可点，其余状态不吞点击
+    val tappable = stage is UpdateStage.Failed || stage is UpdateStage.ReadyToInstall || stage is UpdateStage.Saved
+
+    IosGlassScope {
+        GlasmioCard(
+            modifier = Modifier.fillMaxWidth().then(
+                if (tappable) {
+                    Modifier.clickable {
+                        when (stage) {
+                            is UpdateStage.ReadyToInstall -> onOpenInstaller(stage.path)
+                            is UpdateStage.Saved -> onOpenSaved(stage.path)
+                            else -> onAction()
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .animateContentSize()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    t("$headline 更新内容", "What's new in $headline"),
+                    style = IosTypography.headline,
+                    color = colors.content,
+                )
+                if (subline != null) {
+                    Text(subline, style = IosTypography.subheadline, color = colors.accent)
+                }
+                if (notes.isEmpty()) {
+                    Text(emptyNote, style = IosTypography.subheadline, color = colors.secondaryContent)
+                } else {
+                    notes.forEach { line ->
+                        Text(
+                            "· $line",
+                            style = IosTypography.subheadline,
+                            color = colors.secondaryContent,
+                        )
+                    }
+                }
+
+                when (stage) {
+                    UpdateStage.Idle -> IosUpdateButton(label = idleAction, onClick = onAction)
+
+                    // 下载前筛源：还没进度，只报探到第几条
+                    is UpdateStage.Probing -> IosUpdateProgress(
+                        label = t("准备下载", "Preparing download"),
+                        progress = 0f,
+                        colors = colors,
+                    )
+
+                    // 下载中：按钮换成进度条，百分比居中
+                    is UpdateStage.Downloading -> IosUpdateProgress(
+                        label = "${(fill * 100).toInt()}%",
+                        progress = fill,
+                        colors = colors,
+                    )
+
+                    is UpdateStage.ReadyToInstall -> IosUpdateButton(
+                        label = t("安装", "Install"),
+                        onClick = { onOpenInstaller(stage.path) },
+                    )
+
+                    is UpdateStage.Failed -> IosUpdateButton(label = failedAction, onClick = onAction)
+
+                    is UpdateStage.Saved -> IosUpdateButton(
+                        label = t("打开模块包", "Open module zip"),
+                        onClick = { onOpenSaved(stage.path) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** iOS 更新卡底部胶囊按钮：内容撑满、居中。 */
+@Composable
+private fun IosUpdateButton(label: String, onClick: () -> Unit) {
+    GlasmioButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        size = GlasmioButtonSize.Large,
+    ) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = IosTypography.headline,
+                color = LocalGlassColors.current.accent,
+            )
+        }
+    }
+}
+
+/** iOS 更新卡进度条：底色浅强调色，进度条深强调色，标签居中。 */
+@Composable
+private fun IosUpdateProgress(
+    label: String,
+    progress: Float,
+    colors: GlassColors,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .clip(g2Shape(16.dp))
+            .background(colors.accent.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .fillMaxWidth(progress)
+                .background(colors.accent.copy(alpha = 0.32f)),
+        )
+        Text(label, style = IosTypography.headline, color = colors.content)
+    }
 }
 
 /**

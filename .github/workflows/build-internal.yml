@@ -199,6 +199,11 @@ jobs:
     runs-on: ubuntu-24.04
     needs: detect
     if: needs.detect.outputs.should_build == 'true'
+    outputs:
+      # 本次是否要把新模块包同步到 Gitee / 发布页。
+      # target=1（只打 App）时 cmp 步骤被跳过、module_changed 为空；两种「模块无更新」
+      # 情况都算 false，Gitee 上那份模块附件保持原样，不会每次删了重传。
+      sync_module: ${{ steps.v.outputs.target != '1' && steps.cmp.outputs.module_changed != '0' }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -850,4 +855,6 @@ jobs:
       prerelease: true
       replace: true
       manifest: 'update-internal.json'
+      # 模块无更新时不覆盖 Gitee 上的模块附件，避免 App 反复收到模块更新提示
+      sync_module: ${{ needs.build.outputs.sync_module }}
     secrets: inherit

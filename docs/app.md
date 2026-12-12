@@ -220,3 +220,12 @@
 1. **debug 从 50MB 涨到 94MB 的来源**：联网拉依赖后跑通 release（R8 + minify + shrinkResources），`app-release.apk` 只有 **9.13 MB**（dex 5.71 / lib 2.93 / res 0.24 / assets 0.02），debug 是 **94 MB**（dex 82.8 / lib 2.9 / res 2.6）。差额几乎全在 dex：debug 不跑 R8，且 dex 在 APK 里是 store（不压缩）。
 2. **13.7MB 的 Material 图标不是我们引入的**：app 源码里 `material.icons` 0 处引用；是 `glasmio-icons:0.1.6` 的 `MaterialGlasmioIconResolver` 兜底 import 了 60 多个 `Icons.Default.*`（含只在 extended 里的 `AddToPhotos` / `ChevronLeft` / `SwapVert`），把整个 `material-icons-extended:1.7.8`（23,529 类）拖进 debug 包。直接 exclude 会让 Glasmio 里所有未接管的 SF Symbol 名字兜底时 `NoClassDefFoundError`，除非把它的图标名全部指到我们自己的 resolver。release 经 R8 + 混淆后这些类大部分被删，不影响正式包。
 3. **167MB 是增量打包残留**：那次 APK 的条目数据只占 93.6MB，central directory 却落在 167MB 处，中间约 74MB 是上一次构建留下的旧条目。删掉 `app-debug.apk` 后重新 assemble 立刻回到 94MB。结论：每次打包前先删旧 APK，不要直接覆盖。
+
+### 2026-12-12 夜间追加十二（iOS 关于页更新卡，未提交）
+
+1. **iOS 风格下更新卡仍是 miuix 材质**：改前 iOS 分支（提前 `return` 那段）的两张更新卡直接复用 [UpdateCard]（`FrostedCard` + `MiuixText` + miuix `Button`），在 iOS 玻璃风格里显得突兀。改后新增 `IosUpdateCard`：`IosGlassScope` + `GlasmioCard` 做玻璃卡，按钮换 `GlasmioButtonSize.Large` 的 `GlasmioButton`，文字换 Material3 `Text` + `IosTypography` + `LocalGlassColors`（accent / content / secondaryContent）；状态机（说明→探测→下载进度→安装/打开）与失败/待安装/已保存整卡点击逻辑与原卡一一对应，进度填充动画保留。HyperOS 分支仍走原 `UpdateCard`，不改。
+
+### 2026-12-12 CI：模块无更新时不再覆盖 Gitee 模块附件（未提交）
+
+1. **改前**：内测 `build-internal.yml` 打完包后调用 `sync-gitee.yml`，后者固定「删掉 Gitee 同名 release 再重建」，把 GitHub release 上所有资产（含为保链接而保留的上一版模块包）无条件全量重传。模块端明明没更新，Gitee 上的模块附件也被删了又传，App 内测通道反复收到模块更新提示；且旧 release 删失败时同 tag 新建会撞车（之前那次 CI 失败的根因）。
+2. **改后**：`build-internal.yml` 的 build job 暴露 `sync_module` output（`target != '1' && module_changed != '0'`），传给 sync-gitee。`sync-gitee.yml` 不再删整个 release，改为复用同名 release（存在 PATCH 元信息、不存在才 POST），附件按名覆盖：先拉现有附件列表，同名先删再传。`sync_module=false` 时模块包既不删也不传、Gitee 上那份原样保留；其余资产（APK）照常覆盖。`replace` 入参保留兼容调用方但已无删除逻辑。正式版调用不传该参数（默认 true），行为不变。

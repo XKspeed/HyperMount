@@ -4,8 +4,9 @@ name: Sync to Gitee
 # 被 release.yml / build-internal.yml 在发布成功后调用，不单独触发。
 #
 # 为什么不用现成 action：那些多是「同名 tag 只补缺」，而内测固定 tag `internal`
-# 每次删旧重建，必须先把 Gitee 上同名 release 连同旧附件一起删掉再传，
-# 否则 Gitee 上永远是第一版、且附件累计撑爆 1G 配额。这里自己走 API 精确控制。
+# 每次都要覆盖。这里自己走 API 精确控制：release 本体不删（PATCH 更新元信息），
+# 只按「本次要传的文件」逐个覆盖同名附件。模块无更新时那一侧附件完全不碰，
+# 免得 App 反复收到模块更新提示；同时未删同名附件也不会累计撑爆 Gitee 1G 配额。
 #
 # 附件下载 URL 与 GitHub 完全同形，只是域名和 owner 不同：
 #   https://github.com/XKspeed/HyperMount/releases/download/<tag>/<file>
@@ -25,7 +26,7 @@ on:
         type: boolean
         default: false
       replace:
-        description: '是否先删掉 Gitee 上同名 release 再重建（内测固定 tag 必须为 true）'
+        description: '历史参数，现改为按名覆盖附件，不再删整个 release；保留以兼容现有调用方'
         required: false
         type: boolean
         default: false
@@ -34,6 +35,11 @@ on:
         required: false
         type: string
         default: 'update.json'
+      sync_module:
+        description: '是否把模块包同步到 Gitee。内测模块无更新时传 false，保留 Gitee 上已有附件不动'
+        required: false
+        type: boolean
+        default: true
     secrets:
       GITEE_TOKEN:
         description: 'Gitee 私人令牌（需 projects + releases 权限）'
@@ -93,45 +99,10 @@ jobs:
           PY
           cat /tmp/gitee-notes.md
 
-      - name: Delete old Gitee release (replace mode)
-        if: ${{ inputs.replace }}
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          api="https://gitee.com/api/v5/repos/${OWNER}/HyperMount"
-          # 不用 -f：失败时要把 Gitee 返回体打出来，否则只有 exit 22 无从排查
-          lookup() {
-            curl -sS --max-time 20 -o /tmp/gitee_old.json -w "%{http_code}" \
-              "${api}/tags/${TAG}?access_token=${GITEE_TOKEN}" || echo 000
-          }
-          code=$(lookup)
-          OLD=""
-          if [ "$code" = "200" ]; then
-            OLD=$(python3 -c "import json; d=json.load(open('/tmp/gitee_old.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || true)
-          fi
-          if [ -n "$OLD" ]; then
-            echo "删除旧 release ${TAG} (id=${OLD})"
-            # Gitee 偶发 5xx / 超时，重试三次；删除失败后面会改成更新而不是硬失败
-            ok=0
-            for attempt in 1 2 3; do
-              code=$(curl -sS --max-time 30 -o /tmp/gitee_del.json -w "%{http_code}" -X DELETE \
-                "${api}/releases/${OLD}?access_token=${GITEE_TOKEN}" || echo 000)
-              if [ "$code" = "204" ] || [ "$code" = "200" ]; then
-                echo "  删除成功 HTTP ${code}"
-                ok=1
-                break
-              fi
-              echo "  第 ${attempt} 次删除失败 HTTP ${code}: $(head -c 200 /tmp/gitee_del.json)"
-              [ "$attempt" -lt 3 ] && sleep 5
-            done
-            [ "$ok" = "1" ] || echo "::warning::旧 release 删除失败，创建步骤会改为更新"
-          else
-            echo "Gitee 上没有同名 release，跳过删除"
-          fi
-
-      - name: Create Gitee release
+      # 不删整个 release：删了会把所有附件一起带走，模块没更新时也得重传一遍。
+      # 改成复用同一 release（存在就 PATCH 元信息、不存在才 POST），附件按名覆盖：
+      # Upload assets 只覆盖本次真正有更新的资产，其余原样保留。
+      - name: Create or update Gitee release
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           TAG: ${{ inputs.tag }}
@@ -142,20 +113,20 @@ jobs:
           BODY=$(python3 -c "import json,sys; print(json.dumps(sys.stdin.read()))" < /tmp/gitee-notes.md)
           payload="{\"access_token\":\"${GITEE_TOKEN}\",\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"body\":${BODY},\"target_commitish\":\"main\",\"prerelease\":${PRERELEASE}}"
 
-          # 旧 release 没删掉时同名 POST 会被 Gitee 拒绝（curl -f 只报 exit 22）。
-          # 这里先查一次：存在就 PATCH 更新，不存在才 POST 新建。
+          # 先查同名 release：存在就 PATCH（保留附件），不存在才 POST 新建。
           code=$(curl -sS --max-time 25 -o /tmp/gitee_get.json -w "%{http_code}" \
             "${api}/tags/${TAG}?access_token=${GITEE_TOKEN}" || echo 000)
           RID=""
           if [ "$code" = "200" ]; then
-            RID=$(python3 -c "import json; d=json.load(open('/tmp/gitee_get.json')); print(d.get('id',''))" 2>/dev/null || true)
+            RID=$(python3 -c "import json; d=json.load(open('/tmp/gitee_get.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || true)
           fi
           if [ -n "$RID" ]; then
-            echo "同名 release 仍在 (id=${RID})，改为更新"
+            echo "同名 release 已存在 (id=${RID})，更新元信息、保留现有附件"
             code=$(curl -sS --max-time 25 -o /tmp/gitee_create.json -w "%{http_code}" -X PATCH \
               "${api}/releases/${RID}" -H "Content-Type: application/json;charset=UTF-8" \
               -d "$payload" || echo 000)
           else
+            echo "Gitee 上没有同名 release，新建"
             code=$(curl -sS --max-time 25 -o /tmp/gitee_create.json -w "%{http_code}" -X POST \
               "${api}/releases" -H "Content-Type: application/json;charset=UTF-8" \
               -d "$payload" || echo 000)
@@ -172,22 +143,65 @@ jobs:
       - name: Upload assets
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          SYNC_MODULE: ${{ inputs.sync_module }}
         run: |
           set -euo pipefail
-          # Gitee 在香港/海外链路上传很慢：6.6MB 的 apk 在 runner 上 120 秒收不到任何响应，
-          # 而国内上传同样文件只要 2 秒。这里放宽到 12 分钟、失败重试一次，并先传小文件。
+          api="https://gitee.com/api/v5/repos/${OWNER}/HyperMount"
+          # Gitee 在香港/海外链路上传很慢：实测 9.6MB 的 apk 要 11 分钟才传完，
+          # 而国内上传同样文件只要 2 秒。这里放宽到 20 分钟、失败重试一次，并先传小文件。
+          #
+          # 按名覆盖：先拉现有附件列表，同名先删再传，避免附件累计撑爆配额。
+          curl -sS --max-time 25 -o /tmp/gitee_attach.json \
+            "${api}/releases/${RID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" || echo '[]' > /tmp/gitee_attach.json
+          # name<TAB>id 映射，供下面按名找旧附件
+          python3 - <<'PY' > /tmp/gitee_attach.tsv
+          import json
+          try:
+              d = json.load(open('/tmp/gitee_attach.json'))
+          except Exception:
+              d = []
+          if not isinstance(d, list): d = []
+          for a in d:
+              print(f"{a.get('name','')}\t{a.get('id','')}")
+          PY
+          echo "=== Gitee 现有附件 ==="
+          cat /tmp/gitee_attach.tsv
+
+          # 模块无更新时：模块包既不删也不传，Gitee 上那份原样保留，App 不会反复收到模块更新提示
+          SKIP_MODULE=0
+          if [ "$SYNC_MODULE" != "true" ]; then SKIP_MODULE=1; fi
+
           fail=0
           for f in $(ls -S -r /tmp/gitee-assets/* 2>/dev/null); do
             [ -f "$f" ] || continue
             name=$(basename "$f")
+            # 模块包：内测 SystemUI_mount-internal.zip / 正式 SystemUI_mount_<版本>.zip
+            case "$name" in
+              SystemUI_mount-*.zip|SystemUI_mount_*.zip)
+                if [ "$SKIP_MODULE" = "1" ]; then
+                  echo "跳过模块包 ${name}（本次模块无更新，保留 Gitee 现有附件）"
+                  continue
+                fi ;;
+            esac
+            # 同名旧附件先删（覆盖）；Gitee 偶发 5xx 不致命，失败仍尝试上传，最多留下重名附件
+            OLD_ID=$(awk -F'\t' -v n="$name" '$1==n {print $2; exit}' /tmp/gitee_attach.tsv)
+            if [ -n "$OLD_ID" ]; then
+              dcode=$(curl -sS --max-time 30 -o /tmp/attach_del.json -w "%{http_code}" -X DELETE \
+                "${api}/releases/${RID}/attach_files/${OLD_ID}?access_token=${GITEE_TOKEN}" || echo 000)
+              if [ "$dcode" = "204" ] || [ "$dcode" = "200" ]; then
+                echo "  删除同名旧附件 ${name} (id=${OLD_ID}) HTTP ${dcode}"
+              else
+                echo "  ::warning::删除旧附件 ${name} 失败 HTTP ${dcode}: $(head -c 150 /tmp/attach_del.json)"
+              fi
+            fi
             size=$(stat -c%s "$f")
             echo "上传 ${name} ($((size / 1024 / 1024)) MB)"
             ok=0
             for attempt in 1 2; do
               code=$(curl -sS -o /tmp/attach.json -w "%{http_code}" \
-                --connect-timeout 30 --max-time 720 \
+                --connect-timeout 30 --max-time 1200 \
                 -X POST \
-                "https://gitee.com/api/v5/repos/${OWNER}/HyperMount/releases/${RID}/attach_files" \
+                "${api}/releases/${RID}/attach_files" \
                 -F "access_token=${GITEE_TOKEN}" -F "file=@${f}")
               if [ "$code" = "201" ] || [ "$code" = "200" ]; then
                 python3 -c "import json; d=json.load(open('/tmp/attach.json')); print('  ->', d.get('browser_download_url', d.get('name','?')))"
