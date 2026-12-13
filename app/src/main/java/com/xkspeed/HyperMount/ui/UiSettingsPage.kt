@@ -8,6 +8,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -41,6 +47,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.LayoutDirection
@@ -51,17 +58,26 @@ import com.xkspeed.HyperMount.core.AppLog
 import com.xkspeed.HyperMount.core.UpdateChannel
 import com.xkspeed.HyperMount.core.SystemVersion
 import com.xkspeed.HyperMount.i18n.t
+import com.xkspeed.HyperMount.ui.component.GlassSheet
 import com.xkspeed.HyperMount.ui.component.glass.GlassEffectState
 import com.xkspeed.HyperMount.ui.component.glass.ScrollPage
 import com.xkspeed.HyperMount.ui.components.CardSliderPreference
+import top.yukonga.miuix.kmp.basic.ColorPalette
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.ui.GlasmioSlider
+import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
+import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
+import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
+import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import com.xkspeed.HyperMount.ui.components.BackIcon
 import com.xkspeed.HyperMount.ui.components.SectionCard
 import com.xkspeed.HyperMount.ui.ios.IosGroup
 import com.xkspeed.HyperMount.ui.ios.IosMenuRow
 import com.xkspeed.HyperMount.ui.ios.IosPage
+import com.xkspeed.HyperMount.ui.ios.IosRow
 import com.xkspeed.HyperMount.ui.ios.IosSliderRow
 import com.xkspeed.HyperMount.ui.ios.IosSwitchRow
 import com.xkspeed.HyperMount.ui.components.SliderInputPreference
@@ -72,6 +88,7 @@ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import com.xkspeed.HyperMount.ui.components.LiquidSelectHost
 import com.xkspeed.HyperMount.ui.components.LiquidSelectPreference
 import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
@@ -245,6 +262,78 @@ private fun colorSpecSummaries(): List<String> = listOf(
     t("Material You 2025（部分风格支持）", "Material You 2025 (some styles)"),
 )
 
+/** 与 Glasmio 官方 IosColorPicker 同一套色块（官方那份是 private，这里复制一份） */
+private val ACCENT_SWATCH_GRID = listOf(
+    listOf(0xFFFEFFFE, 0xFFEBEBEB, 0xFFD6D6D6, 0xFFC2C2C2, 0xFFADADAD, 0xFF999999, 0xFF858585, 0xFF707070, 0xFF5C5C5C, 0xFF474747, 0xFF333333, 0xFF000000),
+    listOf(0xFF00374A, 0xFF011D57, 0xFF11053B, 0xFF2E063D, 0xFF3C071B, 0xFF5C0701, 0xFF5A1C00, 0xFF583300, 0xFF563D00, 0xFF666100, 0xFF4F5504, 0xFF263E0F),
+    listOf(0xFF004D65, 0xFF012F7B, 0xFF1A0A52, 0xFF450D59, 0xFF551029, 0xFF831100, 0xFF7B2900, 0xFF7A4A00, 0xFF785800, 0xFF8D8602, 0xFF6F760A, 0xFF38571A),
+    listOf(0xFF016E8F, 0xFF0042A9, 0xFF2C0977, 0xFF61187C, 0xFF791A3D, 0xFFB51A00, 0xFFAD3E00, 0xFFA96800, 0xFFA67B01, 0xFFC4BC00, 0xFF9BA50E, 0xFF4E7A27),
+    listOf(0xFF008CB4, 0xFF0056D6, 0xFF371A94, 0xFF7A219E, 0xFF99244F, 0xFFE22400, 0xFFDA5100, 0xFFD38301, 0xFFD19D01, 0xFFF5EC00, 0xFFC3D117, 0xFF669D34),
+    listOf(0xFF00A1D8, 0xFF0061FD, 0xFF4D22B2, 0xFF982ABC, 0xFFB92D5D, 0xFFFF4015, 0xFFFF6A00, 0xFFFFAB01, 0xFFFCC700, 0xFFFEFB41, 0xFFD9EC37, 0xFF76BB40),
+    listOf(0xFF01C7FC, 0xFF3A87FD, 0xFF5E30EB, 0xFFBE38F3, 0xFFE63B7A, 0xFFFE6250, 0xFFFE8648, 0xFFFEB43F, 0xFFFECB3E, 0xFFFFF76B, 0xFFE4EF65, 0xFF96D35F),
+    listOf(0xFF52D6FC, 0xFF74A7FF, 0xFF864FFD, 0xFFD357FE, 0xFFEE719E, 0xFFFF8C82, 0xFFFEA57D, 0xFFFEC777, 0xFFFED977, 0xFFFFF994, 0xFFEAF28F, 0xFFB1DD8B),
+    listOf(0xFF93E3FC, 0xFFA7C6FF, 0xFFB18CFE, 0xFFE292FE, 0xFFF4A4C0, 0xFFFFB5AF, 0xFFFFC5AB, 0xFFFED9A8, 0xFFFDE4A8, 0xFFFFFBB9, 0xFFF1F7B7, 0xFFCDE8B5),
+    listOf(0xFFCBF0FF, 0xFFD2E2FE, 0xFFD8C9FE, 0xFFEFCafe, 0xFFF9D3E0, 0xFFFFDAD8, 0xFFFFE2D6, 0xFFFEecd4, 0xFFFEF1D5, 0xFFFDFBDD, 0xFFF6FADB, 0xFFDEEED4),
+).map { row -> row.map(::Color) }
+
+/**
+ * iOS 主题色面板：只要色块 grid，去掉官方 picker 的色带 / 滑杆两态。
+ * 采样源读 App 根部统一注入的 [LocalBlurBackdrop]（页面 backdrop，可跨窗口采样）。
+ */
+@Composable
+private fun AccentColorSheet(
+    visible: Boolean,
+    selectedColor: Color,
+    onColorSelected: (Color) -> Unit,
+    onDismiss: () -> Unit,
+    title: String,
+) {
+    GlasmioBottomSheet(
+        onDismissRequest = onDismiss,
+        visible = visible,
+        fitContent = true,
+        title = title,
+        backdrop = LocalBlurBackdrop.current,
+        topBar = {
+            GlasmioSheetTopToolbar(
+                title = title,
+                navigation = {
+                    GlasmioSheetToolbarButton(onClick = onDismiss) {
+                        SfIcon("xmark", t("关闭", "Close"))
+                    }
+                },
+            )
+        },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(LocalGlasmioSheetContentPadding.current)
+                .padding(start = 16.dp, end = 16.dp, bottom = 32.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().height(296.dp).clip(RoundedCornerShape(16.dp))) {
+                ACCENT_SWATCH_GRID.forEach { row ->
+                    Row(Modifier.fillMaxWidth().weight(1f)) {
+                        row.forEach { swatch ->
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .background(swatch)
+                                    .clickable { onColorSelected(swatch) },
+                            ) {
+                                if (swatch.toArgb() == selectedColor.toArgb()) {
+                                    Box(Modifier.fillMaxSize().border(3.dp, Color.White))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun UiSettingsPage(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -267,9 +356,15 @@ fun UiSettingsPage(onBack: () -> Unit) {
     val select = rememberLiquidSelectState()
     val iosStyle = ThemeState.uiStyle == ThemeState.UI_STYLE_IOS
 
+    // 自定义强调色调色盘开关（仅非莫奈模式可开）
+    var showAccentPicker by remember { mutableStateOf(false) }
+
     if (iosStyle) {
         // iOS：主题页改用折叠大标题 + 分组列表，选项全部走菜单行
-        IosPage(title = t("主题", "Theme"), onBack = onBack) {
+        IosPage(
+            title = t("主题", "Theme"),
+            onBack = onBack,
+        ) {
             item {
                 IosGroup {
                     IosMenuRow(
@@ -290,6 +385,27 @@ fun UiSettingsPage(onBack: () -> Unit) {
                             saveMode(if (monet) ThemeState.MODE_MONET_SYSTEM + it else it)
                         },
                     )
+                    // 主题色：非莫奈模式才显示，点开调色盘选强调色
+                    AnimatedVisibility(
+                        visible = !monet,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        IosRow(
+                            title = t("主题色", "Accent color"),
+                            onClick = { showAccentPicker = true },
+                            showTopSeparator = false,
+                            trailing = {
+                                Box(
+                                    Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(ThemeState.accentColor)
+                                        .border(1.dp, LocalGlassColors.current.separator, CircleShape),
+                                )
+                            },
+                        )
+                    }
                     IosSwitchRow(
                         title = t("莫奈取色", "Monet color"),
                         checked = monet,
@@ -373,6 +489,17 @@ fun UiSettingsPage(onBack: () -> Unit) {
                 }
             }
         }
+        // 独立调色盘：读 App 根部统一注入的 LocalBlurBackdrop，采当前页真实背景
+        AccentColorSheet(
+            visible = showAccentPicker,
+            selectedColor = ThemeState.accentColor,
+            onColorSelected = { ThemeState.setAccent(it) },
+            onDismiss = {
+                showAccentPicker = false
+                ThemeState.save(context)
+            },
+            title = t("主题色", "Accent color"),
+        )
         return
     }
 
@@ -408,6 +535,26 @@ fun UiSettingsPage(onBack: () -> Unit) {
                             },
                             state = select,
                         )
+                        // 主题色：非莫奈模式才显示，点开调色盘选强调色
+                        AnimatedVisibility(
+                            visible = !monet,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            ArrowPreference(
+                                title = t("主题色", "Accent color"),
+                                onClick = { showAccentPicker = true },
+                                endActions = {
+                                    Box(
+                                        Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(ThemeState.accentColor)
+                                            .border(1.dp, Color(0x33000000), CircleShape),
+                                    )
+                                },
+                            )
+                        }
                         // 二：莫奈取色
                         SwitchPreference(
                             title = t("莫奈取色", "Monet color"),
@@ -560,13 +707,28 @@ fun UiSettingsPage(onBack: () -> Unit) {
                 }
             }
 
+        // miuix 调色盘：官方 ColorPalette（色块图），放在统一玻璃底部面板里
+        GlassSheet(
+            show = showAccentPicker,
+            onDismissRequest = {
+                showAccentPicker = false
+                ThemeState.save(context)
+            },
+            title = t("主题色", "Accent color"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+        ) {
+            ColorPalette(
+                color = ThemeState.accentColor,
+                onColorChanged = { ThemeState.setAccent(it) },
+            )
+        }
 }
 
 /**
  * 玻璃浓度：卡内一行标题 + 滑杆，滑杆两端各一个「透明 / 着色」图示。
  *
  * 滑杆直接放进 [IosGroup]，采样源由分组自带的 `IosGlassScope` 提供 ——
- * 与 demo 页（`GlasmioDemoPage`）同一形态。别再给滑杆单独套 `GlasmioBackdropHost`：
+ * 与 Glasmio 官方 demo 同一形态。别再给滑杆单独套 `GlasmioBackdropHost`：
  * 那个宿主会在自己的范围里铺一层不透明底色，卡片上会多出一块颜色不一样的矩形。
  */
 @Composable

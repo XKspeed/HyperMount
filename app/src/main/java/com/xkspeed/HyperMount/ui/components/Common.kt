@@ -56,6 +56,8 @@ import com.kyant.shapes.Capsule
 import com.xkspeed.HyperMount.ui.Locate
 import com.xkspeed.HyperMount.ui.LocateTarget
 import com.xkspeed.HyperMount.ui.UiConfigState
+import com.xkspeed.HyperMount.ui.ios.AppDialogButton
+import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.bottomBarTopOffset
@@ -67,6 +69,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
@@ -310,7 +313,12 @@ fun StatusDot(color: androidx.compose.ui.graphics.Color, size: Int = 9) {
 fun MiuixDialog(
     title: String,
     onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+    visible: Boolean = true,
+    message: String? = null,
+    buttons: List<AppDialogButton> = emptyList(),
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val entry = remember { OverlayEntry() }
     // 页面里调用时用页面的采样层；App 根层调用（无 root 提示）退回最近登记的那份
@@ -323,15 +331,23 @@ fun MiuixDialog(
     }
 
     SideEffect {
-        OverlayHost.dialog = entry
-        entry.update {
-            DialogWindow(
-                title = title,
-                backdrop = pageBackdrop,
-                glassBackdrop = glassBackdrop,
-                onDismiss = onDismiss,
-                content = content,
-            )
+        if (visible) {
+            OverlayHost.dialog = entry
+            entry.update {
+                DialogWindow(
+                    title = title,
+                    message = message,
+                    buttons = buttons,
+                    backdrop = pageBackdrop,
+                    glassBackdrop = glassBackdrop,
+                    dismissOnBackPress = dismissOnBackPress,
+                    dismissOnClickOutside = dismissOnClickOutside,
+                    onDismiss = onDismiss,
+                    content = content,
+                )
+            }
+        } else if (OverlayHost.dialog === entry) {
+            OverlayHost.dialog = null
         }
     }
 }
@@ -339,12 +355,16 @@ fun MiuixDialog(
 @Composable
 private fun DialogWindow(
     title: String,
+    message: String?,
+    buttons: List<AppDialogButton>,
     backdrop: Backdrop?,
     glassBackdrop: MiuixBackdrop?,
+    dismissOnBackPress: Boolean,
+    dismissOnClickOutside: Boolean,
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    BackHandler { onDismiss() }
+    BackHandler(enabled = dismissOnBackPress) { onDismiss() }
 
     val isLight = !isInDarkTheme()
     val shape = remember { g2Shape(28.dp) }
@@ -376,6 +396,7 @@ private fun DialogWindow(
             .graphicsLayer { alpha = appear.value }
             .background(Color.Black.copy(alpha = 0.2f))
             .clickable(
+                enabled = dismissOnClickOutside,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
@@ -413,8 +434,36 @@ private fun DialogWindow(
         ) {
             Column {
                 Text(title, style = MiuixTheme.textStyles.title2, fontWeight = FontWeight.SemiBold)
+                if (message != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        message,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.subtitle,
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 content()
+                if (buttons.isNotEmpty()) {
+                    Spacer(Modifier.height(20.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        buttons.forEachIndexed { index, button ->
+                            if (index > 0) Spacer(Modifier.width(12.dp))
+                            TextButton(
+                                text = button.label,
+                                onClick = button.onClick,
+                                enabled = button.enabled,
+                                modifier = Modifier.weight(1f),
+                                // miuix 习惯：只有「取消」用次级色，其余（含删除）都是主色按钮
+                                colors = if (button.role == AppDialogRole.Cancel) {
+                                    ButtonDefaults.textButtonColors()
+                                } else {
+                                    ButtonDefaults.textButtonColorsPrimary()
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
     }

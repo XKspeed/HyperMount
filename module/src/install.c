@@ -149,28 +149,50 @@ static int conf_get(const char *file, const char *key, char *out, size_t n) {
 
 /* ---------------- 安装步骤 ---------------- */
 
-/* 包内占位 APK 的固定大小：只有它（以及更小的残留）算「没放真界面」，
-   升级时据此从已安装目录捞回用户之前放的真界面，省得每次重新找 APK。
-   真 SystemUI APK 几十 MB，远大于它，不会被误判成占位。 */
-#define PLACEHOLDER_APK_SIZE 112
+/* 模块内挂载界面的固定相对路径，以及设备上系统分区里那份原版界面的绝对路径。
+   模块包本身不再自带界面 apk：全新安装时从系统分区拉原版界面当挂载界面，
+   覆盖安装时优先从已装目录捞回用户之前放的真界面。 */
+#define UI_APK_REL "system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk"
+#define SYS_UI_APK "/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk"
 
-/** 界面 APK：包里是占位就从已安装目录捞回真界面；仍然占位则中止 */
+/** 目标界面 apk 是否已就位：存在且非空即算有效（真 SystemUI 几十 MB，无占位概念） */
+static int ui_apk_ready(const char *p) {
+    return exists(p) && fsize(p) > 0;
+}
+
+/**
+ * 界面 APK 就位：
+ *   1. 包里自带真界面（repack 生成的挂载包）→ 直接用
+ *   2. 已装模块里有旧界面 → 捞回（覆盖装保留用户那份）
+ *   3. 都没有 → 从系统分区拉原版界面
+ * 拉完再判一次，仍未就位才返回失败（由调用方中止安装）。
+ */
 static int step_ui_apk(int *kept) {
     char p[PATH_MAX], old[PATH_MAX];
-    jp(p, sizeof p, moddir, "system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk");
+    jp(p, sizeof p, moddir, UI_APK_REL);
     char dir[PATH_MAX];
     snprintf(dir, sizeof dir, "%s", p);
     char *slash = strrchr(dir, '/');
     if (slash) *slash = 0;
     mkdirs(dir);
 
-    if (fsize(p) <= PLACEHOLDER_APK_SIZE && modid[0]) {
-        jp(old, sizeof old, live, "system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk");
-        if (fsize(old) > PLACEHOLDER_APK_SIZE) {
-            if (copy_file(old, p) == 0 && fsize(p) > PLACEHOLDER_APK_SIZE) *kept = 1;
+    /* 包里自带界面：直接用，不走拉取 */
+    if (ui_apk_ready(p)) return 0;
+
+    /* 覆盖装：从已装目录捞回旧界面 */
+    if (modid[0]) {
+        jp(old, sizeof old, live, UI_APK_REL);
+        if (ui_apk_ready(old) && copy_file(old, p) == 0 && ui_apk_ready(p)) {
+            *kept = 1;
+            return 0;
         }
     }
-    return fsize(p) > PLACEHOLDER_APK_SIZE ? 0 : 1;
+
+    /* 全新装 / 捞回失败：从系统分区拉原版界面 */
+    if (ui_apk_ready(SYS_UI_APK) && copy_file(SYS_UI_APK, p) == 0 && ui_apk_ready(p)) {
+        return 0;
+    }
+    return 1;
 }
 
 /** 救砖包 / system.prop：包里没有、旧模块里有，就捞回来 */
@@ -575,6 +597,14 @@ int install_main(int argc, char **argv) {
     if (!dir || !*dir) { usage(); return 1; }
     snprintf(moddir, sizeof moddir, "%s", dir);
 
+    /* XKspeed.apk 只是给某些安装器识别「这是模块包」用的空壳，不是界面。
+       安装第一步就删掉，不让它留在装好的模块里。 */
+    {
+        char marker[PATH_MAX];
+        jp(marker, sizeof marker, moddir, "XKspeed.apk");
+        unlink(marker);
+    }
+
     /* 先按系统语言裁剪并写 language/.current，i18n_init 才能选对主表；
        顺序反了安装日志会永远用第一份非中文表 */
     step_language();
@@ -588,13 +618,13 @@ int install_main(int argc, char **argv) {
 
     int kept_ui = 0, kept_rescue = 0, kept_prop = 0, kept_conf = 0;
 
-    /* 必须自带界面：空目录挂上去会直接把 SystemUI 顶掉 */
+    /* 界面就位：包里没有就从旧模块捞 / 从系统分区拉，都拿不到才中止（空目录挂上去会黑屏） */
     if (step_ui_apk(&kept_ui) != 0) {
         printf("\n%s\n", LINE40);
         printf("%s\n", L("inst_need_apk"));
         printf("%s\n", LINE40);
         printf("%s\n", L("inst_need_apk_hint"));
-        printf("  system/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk\n\n");
+        printf("  %s\n\n", SYS_UI_APK);
         printf("%s\n", L("inst_abort_need_apk"));
         return 2;
     }

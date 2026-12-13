@@ -26,11 +26,11 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 /**
  * 开发者选项：正式包也保留这个入口。
  *
- * 三样东西：
+ * 两样东西：
  * - 应用日志等级 / 应用日志内容（从设置页整组挪过来）
  * - 进入 OOBE：不用清数据、不用等下次冷启动，直接放一遍首屏
  *
- * 底栏图标调参已经撤掉，数值定死在 NavIconTuning 的 defaults 里；
+ * 底栏图标 / iOS 顶栏按钮调参都已撤掉，数值定死在各自 defaults 里；
  * 面板顶栏遮罩也定稿（1 / 40dp / 72dp），没有滑条。
  */
 @Composable
@@ -38,14 +38,12 @@ fun DebugPage(
     onBack: () -> Unit,
     onOpenOobe: () -> Unit,
     onOpenAppLog: () -> Unit,
-    onOpenComponents: () -> Unit,
 ) {
     if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
         IosDebugPage(
             onBack = onBack,
             onOpenOobe = onOpenOobe,
             onOpenAppLog = onOpenAppLog,
-            onOpenComponents = onOpenComponents,
         )
         return
     }
@@ -98,15 +96,5 @@ fun DebugPage(
             }
         }
 
-        item { SmallTitle(t("组件", "Components")) }
-        item {
-            SectionCard {
-                // 只做预览：这几类组件先看观感，定了再往正式页面里铺
-                ArrowPreference(
-                    title = t("基础组件预览", "Component preview"),
-                    onClick = onOpenComponents,
-                )
-            }
-        }
     }
 }

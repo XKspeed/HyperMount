@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 
 /**
  * 全局主题状态（对齐示例 App 的参数体系）
@@ -16,6 +18,22 @@ object ThemeState {
     var colorSpec by mutableIntStateOf(0)
     /** UI 框架风格：0 = miuix（HyperOS），1 = iOS（Glasmio） */
     var uiStyle by mutableIntStateOf(UI_STYLE_MIUIX)
+
+    /** 自定义强调色（ARGB Int，来自 Color.toArgb()）：仅非莫奈模式生效，两套 UI 各存一份。 */
+    var miuixAccent by mutableIntStateOf(DEFAULT_MIUIX_ACCENT)
+    var iosAccent by mutableIntStateOf(DEFAULT_IOS_ACCENT)
+
+    /** 当前 UI 风格对应的强调色 */
+    val accentColor: Color
+        get() = Color(if (uiStyle == UI_STYLE_IOS) iosAccent else miuixAccent)
+
+    fun setAccent(color: Color) {
+        val argb = color.toArgb()
+        if (uiStyle == UI_STYLE_IOS) iosAccent = argb else miuixAccent = argb
+    }
+
+    const val DEFAULT_MIUIX_ACCENT = 0xFF3482FF.toInt()   // 与 lightColorScheme 默认 primary 一致
+    const val DEFAULT_IOS_ACCENT = DEFAULT_MIUIX_ACCENT    // 两套 UI 默认强调色统一为 miuix 蓝
 
     const val MODE_SYSTEM = 0
     const val MODE_LIGHT = 1
@@ -33,6 +51,8 @@ object ThemeState {
     private const val KEY_PALETTE = "palette_style"
     private const val KEY_SPEC = "color_spec"
     private const val KEY_UI_STYLE = "ui_style"
+    private const val KEY_MIUIX_ACCENT = "miuix_accent"
+    private const val KEY_IOS_ACCENT = "ios_accent"
 
     /** MainActivity.onCreate 里、setContent 之前调用 恢复上次的选择 */
     fun load(context: Context) {
@@ -42,6 +62,8 @@ object ThemeState {
         paletteStyle = p.getInt(KEY_PALETTE, 0)
         colorSpec = p.getInt(KEY_SPEC, 0)
         uiStyle = p.getInt(KEY_UI_STYLE, UI_STYLE_MIUIX)
+        miuixAccent = p.getInt(KEY_MIUIX_ACCENT, DEFAULT_MIUIX_ACCENT)
+        iosAccent = p.getInt(KEY_IOS_ACCENT, DEFAULT_IOS_ACCENT)
     }
 
     fun save(context: Context) {
@@ -51,6 +73,8 @@ object ThemeState {
             .putInt(KEY_PALETTE, paletteStyle)
             .putInt(KEY_SPEC, colorSpec)
             .putInt(KEY_UI_STYLE, uiStyle)
+            .putInt(KEY_MIUIX_ACCENT, miuixAccent)
+            .putInt(KEY_IOS_ACCENT, iosAccent)
             .apply()
     }
 }

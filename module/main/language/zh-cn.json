@@ -204,9 +204,9 @@
   "wd_no_pidfd": "内核不支持 pidfd，退回 PID 对账",
   "wd_usage": "用法: watchd [--dir <模块根目录>] [--guard]\n",
 
-  "inst_need_apk": "  ✗ 压缩包里还没有界面",
-  "inst_need_apk_hint": "  把 MiuiSystemUI.apk 换掉这个 0 字节文件后重刷：",
-  "inst_abort_need_apk": "  没放界面不能安装：空目录挂上去会直接黑屏",
+  "inst_need_apk": "  ✗ 没找到可用的系统界面",
+  "inst_need_apk_hint": "  已尝试从旧模块与系统分区获取，仍读不到这个路径：",
+  "inst_abort_need_apk": "  取不到界面不能安装：空目录挂上去会直接黑屏",
   "inst_title": "        救砖模块 安装信息",
   "inst_conf": "  📁 配置文件: config/settings.conf",
   "inst_kept_conf": "  ♻️ 检测到已安装 沿用原有配置",

@@ -16,7 +16,7 @@ import androidx.compose.ui.zIndex
 import com.kyant.backdrop.Backdrop
 
 /**
- * 页面内容的两份采样层，供给根层弹层做玻璃。
+ * 页面内容的采样层，供给根层弹层做玻璃。
  *
  * 弹层如果还挂在 Dialog 窗口里，采不到页面这一层（跨窗口图层画不出东西），
  * 所以真正的玻璃弹层必须渲染在页面同一棵树上、并且盖在底栏之上 —— 也就是根层。
@@ -24,6 +24,10 @@ import com.kyant.backdrop.Backdrop
  *
  * - [LocalPageBackdrop]：kyant 采样层，保留给还没换材质的旧弹层
  * - [LocalGlassBackdrop]：miuix 采样层，喂官方 [Modifier.glass] 材质
+ *
+ * iOS 弹层读的 Glasmio `LocalBlurBackdrop` 不在这里注入，而是由 App 根布局统一提供
+ * 一份被持续录制、track 了位置的 backdrop（官方 navigationBackdrop 模式），弹层
+ * 所在子树直接读，不必各自造纯色画布。
  */
 val LocalPageBackdrop = compositionLocalOf<Backdrop?> { null }
 val LocalGlassBackdrop =

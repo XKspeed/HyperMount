@@ -301,3 +301,103 @@
 2. **规范同步**（`/workspace/.codebuddy/rules/UI.md`）：原「iOS 返回键不跟随预测返回右移」硬约定删除，改为反向提醒——返回键画在二级页视窗里，预测返回时左上角已交给一级页，反向抵消会让返回键中途消失，不要加位移；自检项同步改为「无凑坐标魔数、无反向抵消位移」。
 3. **日志口径**：撤回的是本版刚引入、用户从没见到过有效态的改动，不构成用户可感知的变化，按约定不写进 `update.md`；「改进应用UI」一条已覆盖第 1 点的对齐 / 扩散改动。
 
+
+### 2026-12-13 追加二十三（主页回退到有配置版，修自动回滚失效）
+
+> 改前读 `docs/app.md` 底栏映射与追加八（edda81f）。涉及 App 端 Logcat / 主页 / 配置页 / MCP 四处。
+
+1. **背景与定位**：用户实机发现主页（底栏「主页」= `MainPage.kt`，含配置项 / 待测组件 / 开始测试）开始测试后**自动回滚失效**，判断是「我们的增量循环」搞坏的，要求删掉增量循环、只留最基础脚本，并把参数和配置加回来。查证确认根因集中在提交 `edda81f`（12-9「界面页锁定与音量校验修复」）——那次一次性做了三件事：①引入动态延长循环（`extend_window` / `target_end` / `crash_events` / `do_recover`、`EXTEND_PER_CRASH` / `CAP_SECONDS` / `extFile` / `Poll.extended`），命中后不退出监控、崩溃一行会持续命中，靠「事件数增量 + FIRSTRC」才处理一次；②把抓取参数固定化（`DEFAULT_SECONDS` / 固定 10KB）、隐藏右上角配置入口、`pluginMode` 恒开；③**顺手修了 mksh 位置参数 bug**（裸 `@10` / `@11` 会被当成 `@{1}0` / `@{1}1`，导致 RAPK 指向错误文件、回滚永远落到预装组件）。`edda81f` 之后 `Logcat.kt` 再没被任何提交碰过。
+2. **回退做法**：`Logcat.kt` 整文件 `git checkout edda81f^ --`，完整回到「配置版 + 命中即 recover 并退出的基础脚本（命中后 `return 0`、主流程 `sleep "@DUR"`）」；因后续无改动，不会丢东西。关键：**单独把第 ③ 点 mksh 修复补回**——脚本里 `FATAL_TH="@10"` → `"@{10}"`、`RAPK="@11"` → `"@{11}"` 并加注释。若连这个一起退掉，救砖包路径会读错、回滚就真的失效了。回退后 `Logcat.kt` 相对当前 HEAD 的净 diff 只有这 2 行 + 注释，等于撤销了 edda81f 对该文件的全部改动。
+3. **主页 `MainPage.kt`**（后续有 b5cb01c iOS 重构，不能整文件退，手动改）：`Logcat.start` 参数 `seconds` / `sizeLimitKb` 改回 `LogConfig.seconds` / `LogConfig.sizeLimitKb`；恢复 `pluginMode` 按包名判断（补回 `tpkg` 补读 + `withContext(Dispatchers.IO)` + `packageNameOf` 调用与 `Dispatchers` / `withContext` import）；删掉 `extended` 状态字段、轮询赋值与 UI「已延长 N 秒」展示，时长行改回 `LogConfig.seconds`；恢复右上角齿轮配置入口（`onTopAction = onOpenConfig` 等四行）。
+4. **配置页 `ConfigPage.kt`**：edda81f 后曾被 b5cb01c 加过 iOS 分支，整页内容被清空。恢复两条可调项——miuix 分支照旧版 `SliderInputPreference`（抓取时长 5~60 秒、日志大小判定 1~10 KB），iOS 分支新增 `IosGroup` + 两条 `IosSliderRow`（中英文文案齐）。两套主题都覆盖。`LogConfig` 的 `size_kb` 键与 coerce 随 Logcat.kt 回退自动恢复。
+5. **MCP `McpTools.kt`**：`Logcat.start` 的 `sizeLimitKb` 从固定 `DEFAULT_SIZE_KB` 改回 `LogConfig.sizeLimitKb`，与主页口径一致。
+6. **`update.md`**：latest「更改」段删掉被撤销的三条——`组件页增强判定改为恒开`、`抓取窗口随崩溃次数自动延长`、`日志大小判定固定 10KB`（都只在 latest、尚未发版，行为已回退）；换成 `抓取时长改为配置页可调`、`日志大小判定恢复可调`。「修复」段加 `修复组件自动回滚失效`。UI 层配置页恢复并入已有「改进应用UI」。
+7. **验证**：`assembleDebug` BUILD SUCCESSFUL；全项目搜索确认无 `extended` / `EXTEND_*` / `CAP_SECONDS` / `extendPerCrash` 残留，两个 `Logcat.start` 调用点参数与新签名匹配。打 debug 包交付实机验证——主页开始测试崩溃后能自动回滚、配置页两条滑杆可调、右上角齿轮入口回来。
+
+### 2026-12-13 追加二十四（iOS主页配置入口 + 救砖先停日志再恢复）
+
+1. **iOS 主页配置入口缺失**：追加二十三恢复了 `MainPage` 的 `onTopAction = onOpenConfig`，但只在 `ScrollPage` 自带顶栏渲染。查证 `App.kt` 外壳对三个底栏页都传 `showTopBar = !iosStyle`（1730/1751/1765 行）——iOS 下 `ScrollPage` 自带 `GlassTopBar` 整个不组合，齿轮够不着。真正的顶栏是外壳的 `IosTopBar`（1866 行），其 `when (selected)` 里 `0`（系统界面）两颗键、`2`（设置）主题键，`1`（主页/组件）落到 `else -> Unit` 什么都没有。改后给 `1` 分支补一个 `GlasmioToolbarActionGroup` + `GlasmioIconButton`（Settings 图标，`onClick = onOpenConfig`），走外壳顶栏官方 group，与其余两页一致。配置页是纯 App 本地设置，不涉及模块操作，不加 `iosGuard()`。
+2. **救砖先停日志再恢复**（`Logcat.kt` 脚本 `watch_crash`）：改前命中崩溃后直接 `recover`，此时 `logcat -b crash -f` 仍在抓，装包/回滚引发的 SystemUI 反复重启和装包流水会被继续写进日志。改后命中先 `kill "@LPID"` 停掉抓取进程，再 `recover`；文案改「先停日志再装回/回滚」「日志抓取已停止」「恢复流程结束 日志不再抓取」。App 端只依赖「结果:」关键字（MainPage:175），文案改动安全；主流程末尾的 kill 重复执行无害；RESULT_FILE 仍由脚本主进程写，不受影响。
+3. **救砖包复制到不受限目录再装**（`recover()`）：救砖包来自 `LogConfig.componentRescue`，常在 `/storage` 的 fuse 目录，`pm install` 读不到会失败（和待测 apk 当初 `stageTarget` 的原因同源，但救砖包没走 stage）。改后装前 `cp -f "$RAPK" /data/local/tmp/hm_rescue.apk`，`[ -s ]` 校验非空再 `install_apk`，装完 `rm -f` 临时副本；复制失败记一行并当失败处理。
+4. **验证**：替换 `@`→`$` 后 `bash -n` 脚本语法通过；`assembleDebug` BUILD SUCCESSFUL；打 debug 包实机验证——iOS 主页右上角出现齿轮且能进配置页、触发救砖时日志停在崩溃那一刻且救砖包从受限目录也能装回。
+
+### 2026-12-13 追加二十五（开测前校验救砖包是否存在）
+
+> 改前读 `docs/app.md` 底栏映射（主页 = MainPage 组件 / 界面页 = HomePage 界面）。涉及 App 端两页。
+
+1. **背景**：用户实机发现救砖包（主页 = 用户指定的组件 apk / 界面页 = 模块内 MiuiSystemUI.apk）可能在选完后被删或被清，开测后崩溃才发现装不回去、白测一场。要求开始测试前先校验救砖包还在，不存在就直接结束测试。按用户确认：**系统预装跳过只在主页（组件页）生效**——那页救砖包为空即回滚系统预装版、无用户文件可查；界面页只是加存在性校验，不涉及系统预装概念。
+2. **主页 `MainPage.startTest()`**：在待测组件存在性检查之后、补读包名之前加一道——`LogConfig.componentRescue` 非空时用 `Logcat.exists()`（走 root）实时查文件，不在则 `starting = false` + toast「救砖组件不见了，重新选一次」+ 结束。为空（系统预装）跳过。主页救砖行没有独立的 `LocateTarget`（只有 `MAIN_TARGET` 待测），故只 toast 不跳转。
+3. **界面页 `App.kt` 的 `HomePage.onStart`**：在真正启动的 `scope.launch` 开头加一道——`Logcat.exists(Root.RESCUE_APK)`（`/data/adb/modules/systemui_mount/MiuiSystemUI.apk`）实时查文件，不在则复位 busy、弹提示并用 `LocateTarget.HOME_RESCUE` 带用户去救砖界面行。`state.rescueReady` 是上次刷新读到的 `rescueSize > 0`、不实时，不能用它代替现查。busy 遮罩必须先置 true（校验在协程里，UI 立即可见），失败时复位。
+4. **文案**：两处中英文都补全（`t("...", "...")`），两套 UI 共用同一段逻辑（主页 startTest 与 App.kt onStart 都在主题分支前，iOS 也覆盖）。
+5. **`update.md`**：新增段加「新增开测前救砖包校验」。
+6. **验证**：`assembleDebug` BUILD SUCCESSFUL；打 debug 包实机验证——删掉救砖包后点开始测试，两页都能当场拦下并提示、不进入测试；主页指定系统预装（不设救砖组件）时不被误拦。
+
+### 2026-12-13 追加二十六（两端救砖次数同步，防清数据归零）
+
+> 改前读 `docs/app.md` 底栏映射与模块文档 PROTECT_COUNT。涉及 App 端 Logcat.kt / MainPage.kt。
+
+1. **背景与对齐**：App 侧主页「已回滚 N 次」读脚本写的 `files/test/rescue_count`，模块侧 `PROTECT_COUNT`（`config/settings.conf`）由 actiond 救砖时 +1、在 `/data/adb` 不受清应用数据影响。用户要防清数据导致次数归零：App 侧每次救砖次数增长时看一遍模块侧，取大同步两侧。三轮对齐定死：**触发仅 App 测试结束那一刻**；**算法 `base = max(appCount, moduleCount+1)`**——脚本在救砖成功时已给 App 侧 +1，本次 App 测试救的砖模块没记，所以给模块侧补 +1 再取大。这样两侧原本相等时结果正好 +1，清数据后 App 归零靠模块侧兜住。用户明确否决「同步再 +1」的字面算法（正常情况会多算一次）。
+2. **写通道 `Logcat.kt`**：新增 `setRescuedCount(n)`（覆写 `rescue_count`，走 root，读回确认）。新增 `syncRescuedCount()`：`appCount=rescuedCount()`（已含本次 +1）、`moduleCount=Module.readConf()["PROTECT_COUNT"]`、算 `base=maxOf(appCount, moduleCount+1)`，两侧不等时分别写回（模块走 `Module.setConf("PROTECT_COUNT", …)`），返回 base 供界面显示。同 package 直接用 `Module`，无循环依赖。
+3. **触发点 `MainPage.kt`**：测试会话轮询结束的 `if (!p.running)` 块内、`if (wasRunning)`（跑着→停下那一刻，重进页面不重复）里加判断——只有当脚本结果 token `r` 是 `rescued` / `rolled_back` 时才同步（把 `MainUiState.rescued` 赋成 `syncRescuedCount()` 返回值）。**用结果 token 而非计数差判断**：脚本只在 `recover` 成功（rescue→rescued / 回滚预装→rolled_back）时给 `rescue_count` +1（Logcat.kt 326/367 行），crash / rollback_failed / no_crash 都不 +1、不同步，避免虚涨。已验证脚本开头 `echo no_crash > RESULT_FILE`（447 行）每次重置，命中才写 rescued/rolled_back，所以本次结果可靠、不会读到上次残留。
+4. **未动**：模块端 actiond 的 PROTECT_COUNT 自增逻辑保持原样（那是模块守护独立救砖的路径）；MCP 的 protect_delta 不改。同步只在 App 测试结束时单向触发，不碰模块侧运行期逻辑。
+5. **`update.md`**：新增段加「新增两端救砖次数同步」。
+6. **验证**：`assembleDebug` BUILD SUCCESSFUL；打 debug 包实机验证——正常救砖两侧都 +1、清应用数据后再救砖靠模块侧把 App 计数兜回来、没崩溃的测试不计入。
+
+### 2026-12-13 追加二十七（主题色自定义 + 移除组件预览/顶栏调参）
+
+> 改前读 `docs/app.md` 底栏映射与主题色体系（ThemeState / KeyColors / MainActivity / IosGlassColors）。涉及 App 端多文件；模块端无改动。
+
+1. **需求与三轮对齐**：两套 UI 各有一个默认强调色（miuix 蓝 `0xFF3482FF` = `lightColorScheme` 默认 primary，iOS 红 `0xFFFF3B30` = `defaultGlassColors` 默认 accent），要能自定义。对齐定死：①**只改强调色**（背景/卡片不动，不做莫奈整套染色）；②**仅非莫奈模式显示**主题色入口，显隐走和种子色同款 `AnimatedVisibility(fadeIn+expandVertically / fadeOut+shrinkVertically)`；③调色盘用两套示例各自的官方实现——miuix `ColorPalette`（12列×7行色块+灰阶+透明条，用户参考图即是它）、iOS `GlasmioColorPicker` 的 grid；④删除组件预览与顶栏按钮调参**连底层一起删干净**。
+2. **状态 `ThemeState.kt`**：新增 `miuixAccent` / `iosAccent`（ARGB Int，走 `Color.toArgb()`），两套各存一份，SharedPreferences 新增 `miuix_accent` / `ios_accent` 键，`load/save` 带上；`accentColor` getter 按 uiStyle 取色，`setAccent(color)` 写当前这套。默认值分别是两套原默认色。用 Int 而非 Long 存 ARGB，避免符号扩展坑。
+3. **注入色板 `MainActivity.kt` + `KeyColors.kt` + `IosGlassColors.kt`**：非莫奈三模式（LIGHT/DARK/SYSTEM）给 `ThemeController` 传 `lightColors/darkColors`，由 `accentLightColorScheme/accentDarkColorScheme` 生成——只覆盖 `primary/primaryVariant/onPrimary/onPrimaryVariant`，其余角色全用 miuix 默认，确保背景卡片不变；`onPrimary` 按强调色亮度选黑/白保可读。莫奈模式不动，仍 `keyColorFor(seedIndex)`。iOS 非莫奈分支 `defaultGlassColors(isDark, accent = ThemeState.accentColor)`，莫奈分支仍读 miuix primary。controller 的 remember key 加了 `miuixAccent`。
+4. **入口与调色盘 `UiSettingsPage.kt`**：两套主题页都在「主题模式」行下面、`!monet` 时显示主题色行（带颜色圆点预览）——miuix `ArrowPreference(endActions=色点)` / iOS `IosRow(trailing=色点)`。点击弹官方调色盘：miuix 用 `AppDialog` 包 `ColorPalette`，iOS 直接用自带 BottomSheet 的 `GlasmioColorPicker`（中英文 labels 齐）。选色实时 `setAccent` 触发重组，弹层关闭时 `ThemeState.save` 落盘。
+5. **移除组件预览 / 顶栏调参（连底层）**：删 `DebugPage` / `IosDebugPage` 两组入口与 `onOpenComponents` 参数；删 `Route.Components` 与对应 entry；删文件 `GlasmioDemoPage.kt`、`IosTopBarTuning.kt`。`App.kt` / `IosShell.kt` 里所有 `IosTopBarTuning` 引用换成定稿固定值（buttonSize 44dp / iconSize 22dp / trailingPadding 16dp / verticalOffset 0 直接去掉 offset），并清 import。**保留** `PortingReferencePage`（移植参考，独立功能，不是组件预览）。
+6. **`update.md`**：新增段加「新增主题色自定义」；删掉「新增顶栏按钮调试」（本批加又删、用户没见过有效态，不算用户可见新增）。
+7. **验证**：`assembleDebug` BUILD SUCCESSFUL；全项目搜索确认无 `IosTopBarTuning` / `GlasmioDemoPage` / `Route.Components` / `onOpenComponents` 残留。打 debug 包实机验证——主题页非莫奈下出现主题色行、两套调色盘能改强调色且背景不变、开莫奈后主题色行收起且以种子色为准、开发者选项不再有组件预览与顶栏按钮两组。
+
+### 2026-12-13 追加二十八（修复 iOS 主题色调色盘崩溃）
+
+> 改前读 `docs/app.md` 的 `IosGlassScope` 与 `AppDialog` backdrop 兜底约定。仅 App 端；模块端无改动。
+
+1. **崩溃**：iOS 主题页点「主题色」打开 `GlasmioColorPicker` 直接崩 `Blur glass must be hosted by the app backdrop provider`（堆栈 `UiSettingsPage.kt:412` → `GlasmioBottomSheet` → `LocalBlurBackdrop`）。
+2. **根因**：调色盘写在 `IosPage { }` lambda **外**、`return` 前，吃不到 `IosPage` 内部提供的 `LocalBlurBackdrop`；`GlasmioColorPicker` 没有 backdrop 参数，内部 `GlasmioBottomSheet` 只能读 `LocalBlurBackdrop.current` 默认值，该值无宿主就抛异常。
+3. **修复**：给 `GlasmioColorPicker` 套一层 `IosGlassScope`（`ios/IosPage.kt:221`，内部用 `rememberCanvasBackdrop(groupedBackground)` 同时提供 `LocalGlassBackdrop` + `LocalBlurBackdrop`），与 `AppDialog` → `GlasmioAlertDialog` 的兜底同一套做法。加 `import ...ios.IosGlassScope`。
+4. **`update.md`**：`## latest` 的 `### 修复` 加「修复iOS主题色调色盘崩溃」。
+5. **验证**：`assembleDebug` BUILD SUCCESSFUL。待实机确认——iOS 主题页非莫奈下点主题色能正常弹出调色盘、改色即时生效、关闭不崩。
+
+### 2026-12-13 追加二十九（根布局统一 backdrop 采样 + 调色盘自建 + miuix 弹窗玻璃化）
+
+> 改前读 Glasmio 官方源码（`GlassBackdrop.kt` / `IosOverlays.kt` / `MainActivity.kt` 的 `navigationBackdrop` / `GlasmioNavigationScaffold.kt`），确认官方「根部提供共享 backdrop、弹层跨窗口采样」机制。仅 App 端；模块端无改动。**本节推翻追加二十八的纯色兜底方案**——用户明确要求「不要套纯色 backdrop，要真正采样背景」。
+
+1. **先分析官方行为**：`GlasmioColorPicker` 不传 backdrop 是因为官方 demo 在根部 `GlasmioBackdropHost` 里 provide `LocalBlurBackdrop`（同一份 backdrop 由 `layerBackdrop + trackBackdropPosition` 持续录制 sampledContent 并登记位置）；弹层在独立 Dialog 窗口，`IosOverlays.kt:172` 内部 `rememberCrossWindowBackdrop(backdrop)` 把它转成 `CrossWindowBackdrop` 按屏幕坐标跨窗口采样。所以「不传 backdrop」的前提是根部有宿主，而不是不采样。
+2. **根布局统一注入（替换主页登记 + 纯色兜底）**：
+   - 改前：`App.kt` 根部 `iosBlurBackdrop = OverlayHost.iosBackdrop ?: rememberCanvasBackdrop(...)`，`OverlayHost.iosBackdrop` 只在主页 `MainScaffold` 用 `SideEffect` 登记、`DisposableEffect` 清空——主题色调色盘在设置页（`Route.UiSettings` 独立 entry）打开，此时主页已 dispose，`iosBackdrop` 为 null，退化为**纯色画布**，违背真实采样。
+   - 改后：根部创建 `rootBlurBackdrop = rememberIosBackdrop()`，在同一棵树上用 `Modifier.iosLayerBackdrop(rootBlurBackdrop).trackBackdropPosition(rootBlurBackdrop)` 包住整个 `NavDisplay`（持续录制所有页面 + 登记位置），`IosBlurBackdrop provides rootBlurBackdrop`。所有 Glasmio 弹层统一读这一份、跨窗口采真实背景；主页不再登记弹层源，只保留自己的 `iosBackdrop` 喂 iOS 底栏玻璃（职责分离）。删 `OverlayHost.iosBackdrop` 字段与 `GlasmioBackdrop` import，删根部 `rememberCanvasBackdrop`/`LocalGlassColors` import，KDoc 同步改写。
+3. **调色盘自建（只留色块 + 读统一 backdrop）**：删官方 `GlasmioColorPicker`（它写死 grid/spectrum/sliders 三态且无 backdrop 参数）；`UiSettingsPage.kt` 新增 `AccentColorSheet`（`GlasmioBottomSheet` + 官方同款 `ACCENT_SWATCH_GRID` 10色阶×12列，选中白描边，`backdrop = LocalBlurBackdrop.current`），只保留色块一种模式。主题色行去副标题（iOS `IosRow` / miuix `ArrowPreference` 都不写 summary）。iOS 分支 `IosPage` 之后、`return` 前独立调用 `AccentColorSheet`（放主题分支内是因为它只在 iOS 用；读根 local 不依赖 `IosPage` 的 overlay 槽）。
+4. **iOS dialog / sheet 去纯色**：`IosDialogs.kt` 的 `IosCenteredDialog`、`GlassSheet.kt` 的 `IosGlassSheet` 删掉各自的 `rememberCanvasBackdrop(groupedBackground)`，改为读根注入的 `LocalBlurBackdrop.current` 传给官方弹层（官方内部跨窗口包装）。
+5. **miuix dialog 改玻璃**：`AppDialog` 的 miuix 分支从官方纯色 `WindowDialog`（`MiuixWindowDialog`）改走项目已有的根层玻璃 `MiuixDialog`（`Common.kt`，`glassPanel` + 页面 backdrop + scrim）。扩展 `MiuixDialog` 支持 `visible` / `message` / `buttons` / `dismissOnBackPress` / `dismissOnClickOutside`（都给默认值，`App.kt:1499` 的现有调用不破坏）；`DialogWindow` 相应加 message 文本、按钮行（沿用「取消次级色/其余主色」规则）、返回与点外的开关。删 `MiuixWindowDialog` 及其 import（`WindowDialog` / `TextButton` / `ButtonDefaults` / `Spacer` / `width` / `height` / `dp` / `Row`）。
+6. **保留的纯色兜底**：`IosPage.kt` 的 `IosGlassScope` 与 `Common.kt` 的 iOS 底栏按钮仍用 `rememberCanvasBackdrop`——那是 Glasmio **控件宿主**必需的兜底（开关/滑杆进组合会抛「Glass controls must be hosted」），不是弹层采样源，按 UI.md 约定保留。
+7. **`update.md`**：`### 修复` 加「修复iOS主题色调色盘崩溃」「修复弹层窗口玻璃采不到真实背景」；新增 `### 更改` 写「改进应用UI」，覆盖调色盘只留色块、去副标题、miuix dialog 玻璃化。
+8. **验证**：`assembleDebug` BUILD SUCCESSFUL；待实机确认——iOS 主题页点主题色弹出只剩色块的调色盘、采到真实背景且改色即时生效不崩；iOS dialog/sheet 玻璃采到背后内容；miuix dialog 变玻璃且按钮/点外/返回规则不变。
+
+### 2026-12-13 追加三十（miuix 调色盘改回 BottomSheet + 默认色统一）
+
+> 仅 App 端；模块端无改动。用户要求：miuix 侧主题色从对话框改回底部面板；两侧默认主题色统一为 miuix 默认色。
+
+1. **miuix 调色盘改回 BottomSheet**：
+   - 改前：`UiSettingsPage.kt` 的 miuix 分支用 `AppDialog`（当时已改成玻璃 `MiuixDialog`）包 `ColorPalette`，从中间弹出的对话框选色。
+   - 改后：改用项目统一玻璃底部面板 `GlassSheet`（`ui/component/GlassSheet.kt`，miuix 下走官方 `GlassBottomSheet` + 渐进模糊 + 玻璃标题行），`contentPadding = 16/16/4/28`；删 `AppDialog` import，新增 `GlassSheet` import。iOS 侧自建 `AccentColorSheet` 不动。
+2. **默认主题色统一为 miuix 蓝**：`ThemeState.kt` 把 `DEFAULT_IOS_ACCENT` 从 `0xFFFF3B30`（iOS 红）改为引用 `DEFAULT_MIUIX_ACCENT`（`0xFF3482FF`），两侧默认色统一。用「只改默认值」方案——不改存储键、无迁移，已手动选过色的旧用户保留自己的选择（SharedPreferences 里已有值），只有没选过的新用户拿新默认值。
+3. **`update.md`**：未新增条目——本批属「新增主题色自定义」这版新增功能内部的形态/默认值打磨，UI 形态变化已由既有「改进应用UI」覆盖，按「新增的东西不拆内部细节 / UI 改动并进一条」规范不单列。
+4. **验证**：`assembleDebug` BUILD SUCCESSFUL（46s）。待实机确认——miuix 主题页点主题色从底部弹出玻璃面板选色；全新用户两侧默认色都是 miuix 蓝；已选过色的旧用户颜色不变。
+
+### 2026-12-13 追加三十一（iOS 顶栏图标对齐 miuix 光学处理）
+
+> 仅 App 端；模块端无改动。用户反馈 iOS 顶栏图标没像 miuix 一样做光学处理（左移 / 大小），要求照搬并覆盖二级页 + 一级页。
+
+1. **先对齐口径**：miuix 侧顶栏图标的处理是——返回键 `iconOffset = DpOffset(-2, 0)`（实心箭头重心偏右，左移 2dp 视觉居中，`ScrollPage.kt` 的 `GlassBackButton`）；一级页右上角按 tab 分尺寸（系统界面胶囊 `PILL_ICON=25dp`、组件齿轮 `MENU_ICON_SIZE=24dp`、设置主题 `TopBarTuning.actionIconSize=26dp` + `DpOffset(actionOffsetX, actionOffsetY)`）。iOS 侧之前返回键无偏移、一级页右上角全 22dp。
+2. **二级页返回键**（`ios/IosPage.kt`）：新增 `IosBackIconOffsetX = (-2).dp`，`IosBackButton` 的 Icon 加 `.offset(x = IosBackIconOffsetX)`，尺寸 18dp 不变。更新 KDoc 说明这是图标级光学偏移，不碰官方 `GlasmioToolbarActionGroup` 的按钮摆位与按压扩散（不违反 UI.md「别凑坐标」——那条针对按钮位置）。
+3. **一级页右上角**（`App.kt`）：新增三个尺寸常量——`IosTopBarPillIconSize=25dp`（重启+界面设置）、`IosTopBarConfigIconSize=TopBarTuning.MENU_ICON_SIZE.dp`、`IosTopBarThemeIconSize=TopBarTuning.actionIconSize.dp`（读同一份调参，跟 miuix 联动）；三组 `GlasmioIconButton` 的图标从固定 22dp 改为对应常量，主题入口额外加 `.offset(actionOffsetX, actionOffsetY)`。加 import `offset` / `TopBarTuning`。
+4. **二级页右上角**：核实所有 `IosPage` 调用均未传 `actions`，二级页右上角本就无图标，故本次无可改，只改返回键。
+5. **`update.md`**：UI 改动并入既有「改进应用UI」条目，不单列。
+6. **验证**：`assembleDebug` BUILD SUCCESSFUL；待实机确认——二级页返回箭头视觉居中、一级页右上角三颗图标尺寸与 miuix 观感一致、主题入口偏移正确、按钮位置/按压未受影响。

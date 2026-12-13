@@ -378,6 +378,18 @@ jobs:
           echo "模块包: v${MV}（versionCode ${MC}）"
           ls -l dist/SystemUI_mount-internal.zip
 
+      # 模块包也放进 Artifacts：打包脚本只把产物写到 dist/，不像 App 侧有上传步骤，
+      # 运行页底部就看不到模块包。这里补上，两种产物都能在 Artifacts 手动下载。
+      # 内容无更新（cmp 判定 module_changed=0）时仍上传本次打出的包 —— Artifacts 反映的是
+      # 本次 run 打了什么，与 release 是否换包无关。
+      - name: 上传模块包到 Artifacts
+        if: steps.v.outputs.target != '1'
+        uses: actions/upload-artifact@v7
+        with:
+          name: SystemUI_mount-internal.zip
+          path: dist/SystemUI_mount-internal.zip
+          retention-days: 30
+
       # 模块内容比对：新打的包和已发布的上一版比「除 module.prop 外的内容」。
       # module.prop 每版都写新构建号/时间戳，直接比整包 sha256 永远不同；
       # 这里两边都解压、剔除 module.prop，按相对路径排序逐个算内容 hash —— 比的是真实内容，

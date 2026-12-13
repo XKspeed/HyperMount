@@ -66,15 +66,28 @@ class MainActivity : ComponentActivity() {
                 ThemeState.seedIndex,
                 ThemeState.paletteStyle,
                 ThemeState.colorSpec,
+                ThemeState.miuixAccent,
+                ThemeState.uiStyle,
             ) {
                 val keyColor = keyColorFor(ThemeState.seedIndex)
                 val spec = ThemeColorSpec.entries.getOrNull(ThemeState.colorSpec)
                     ?: ThemeColorSpec.Spec2021
                 val style = ThemePaletteStyle.entries.getOrNull(ThemeState.paletteStyle)
                     ?: ThemePaletteStyle.Content
+                // 非莫奈：只把强调色换成用户自定义的那颗，背景/卡片维持 miuix 默认。
+                // 注意两套 UI 各有自己的强调色，miuix 色板只读 miuixAccent。
+                val accent = Color(ThemeState.miuixAccent)
                 when (ThemeState.mode) {
-                    ThemeState.MODE_LIGHT -> ThemeController(ColorSchemeMode.Light)
-                    ThemeState.MODE_DARK -> ThemeController(ColorSchemeMode.Dark)
+                    ThemeState.MODE_LIGHT -> ThemeController(
+                        ColorSchemeMode.Light,
+                        lightColors = accentLightColorScheme(accent),
+                    )
+
+                    ThemeState.MODE_DARK -> ThemeController(
+                        ColorSchemeMode.Dark,
+                        darkColors = accentDarkColorScheme(accent),
+                    )
+
                     ThemeState.MODE_MONET_SYSTEM -> ThemeController(
                         ColorSchemeMode.MonetSystem,
                         keyColor = keyColor,
@@ -96,7 +109,11 @@ class MainActivity : ComponentActivity() {
                         paletteStyle = style,
                     )
 
-                    else -> ThemeController(ColorSchemeMode.System)
+                    else -> ThemeController(
+                        ColorSchemeMode.System,
+                        lightColors = accentLightColorScheme(accent),
+                        darkColors = accentDarkColorScheme(accent),
+                    )
                 }
             }
             MiuixTheme(controller = controller) {

@@ -2,27 +2,18 @@ package com.xkspeed.HyperMount.ui.ios
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.xkspeed.HyperMount.ThemeState
-import io.github.neoruaa.glasmio.core.LocalGlassColors
-import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonLayout
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
 import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.window.WindowDialog
 
 /** 弹窗按钮的角色，决定 iOS 下的配色 */
 enum class AppDialogRole { Default, Cancel, Destructive }
@@ -40,7 +31,8 @@ data class AppDialogButton(
  *
  * - iOS 风格：走 Glasmio 官方 [GlasmioAlertDialog]——屏幕居中、300dp 窄卡、
  *   34dp 连续圆角、缩放淡入，和系统弹窗一致；
- * - miuix 风格：保持原来的 [WindowDialog]（竖屏从底部滑出的宽对话框）与文字按钮行。
+ * - miuix 风格：走 [com.xkspeed.HyperMount.ui.components.MiuixDialog] 根层玻璃对话框
+ *   （采样页面背景，不再是纯色 WindowDialog），文字按钮行保持不变。
  *
  * 调用方只写「标题 + 说明 + 一段内容 + 按钮表」，两套风格各自渲染。
  *
@@ -71,12 +63,14 @@ fun AppDialog(
             content = content,
         )
     } else {
-        MiuixWindowDialog(
-            visible = visible,
+        com.xkspeed.HyperMount.ui.components.MiuixDialog(
             title = title,
+            visible = visible,
             message = message,
-            onDismissRequest = onDismissRequest,
             buttons = buttons,
+            onDismiss = onDismissRequest,
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = dismissOnClickOutside,
             content = content,
         )
     }
@@ -93,10 +87,9 @@ private fun IosCenteredDialog(
     dismissOnClickOutside: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    // 弹窗是独立窗口，采不到页面那层 backdrop；给一块与分组背景同色的画布兜底，
-    // 否则 Glasmio 的 default 参数会直接抛「必须由宿主提供」
-    val colors = LocalGlassColors.current
-    val backdrop = rememberCanvasBackdrop(colors.groupedBackground)
+    // 采样源由 App 根布局统一注入（持续录制 + track 位置的共享 backdrop，可跨窗口采样）；
+    // 这里不再各自造纯色画布
+    val backdrop = LocalBlurBackdrop.current
     GlasmioAlertDialog(
         onDismissRequest = onDismissRequest,
         title = title,
@@ -140,44 +133,3 @@ private fun IosCenteredDialog(
     }
 }
 
-@Composable
-private fun MiuixWindowDialog(
-    visible: Boolean,
-    title: String,
-    message: String?,
-    onDismissRequest: () -> Unit,
-    buttons: List<AppDialogButton>,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    WindowDialog(
-        show = visible,
-        title = title,
-        summary = message,
-        maxWidth = 560.dp,
-        onDismissRequest = onDismissRequest,
-    ) {
-        Column(Modifier.fillMaxWidth()) {
-            content()
-            if (buttons.isNotEmpty()) {
-                Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    buttons.forEachIndexed { index, button ->
-                        if (index > 0) Spacer(Modifier.width(12.dp))
-                        TextButton(
-                            text = button.label,
-                            onClick = button.onClick,
-                            enabled = button.enabled,
-                            modifier = Modifier.weight(1f),
-                            // miuix 习惯：只有「取消」用次级色，其余（含删除）都是主色按钮
-                            colors = if (button.role == AppDialogRole.Cancel) {
-                                ButtonDefaults.textButtonColors()
-                            } else {
-                                ButtonDefaults.textButtonColorsPrimary()
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}

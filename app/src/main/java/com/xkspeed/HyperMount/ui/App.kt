@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
@@ -92,6 +93,7 @@ import com.xkspeed.HyperMount.ui.component.glass.GlassBottomNav
 import com.xkspeed.HyperMount.ui.component.glass.GlassNavItem
 import com.xkspeed.HyperMount.ui.component.glass.StandardBottomNav
 import com.xkspeed.HyperMount.ui.component.glass.StandardBottomNavHeight
+import com.xkspeed.HyperMount.ui.component.glass.TopBarTuning
 import com.xkspeed.HyperMount.ui.components.MiuixDialog
 import com.xkspeed.HyperMount.ui.component.glass.bottomBarTopOffset
 import com.xkspeed.HyperMount.ui.components.BottomActionBarGap
@@ -106,7 +108,6 @@ import com.xkspeed.HyperMount.ui.ios.AppDialogButton
 import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.ui.ios.IosBarCompactSize
 import com.xkspeed.HyperMount.ui.ios.IosBarWidthFraction
-import com.xkspeed.HyperMount.ui.ios.GlasmioDemoPage
 import com.xkspeed.HyperMount.ui.ios.rememberHyperMountIconResolver
 import com.xkspeed.HyperMount.ui.util.symbolPainter
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -114,8 +115,9 @@ import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import com.xkspeed.HyperMount.ui.ios.IosTopBar
-import com.xkspeed.HyperMount.ui.ios.IosTopBarTuning
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as IosGlassBackdrop
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop as IosBlurBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.glass.GlasmioToolbarActionGroup
 import io.github.neoruaa.glasmio.glass.progressiveBlurBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as iosLayerBackdrop
@@ -187,10 +189,6 @@ sealed interface Route : NavKey {
 
     @Serializable
     data object Debug : Route
-
-    /** 开发者选项里的组件预览：先看 Glasmio 基础组件观感，再决定往哪些页面铺 */
-    @Serializable
-    data object Components : Route
 
     @Serializable
     data object AppLogs : Route
@@ -1000,11 +998,21 @@ fun App() {
     val navSystemUiIcon = ImageVector.vectorResource(R.drawable.ic_systemui_grid)
     val navComponentIcon = ImageVector.vectorResource(R.drawable.ic_nav_component)
     val navSettingsIcon = ImageVector.vectorResource(R.drawable.ic_nav_settings_wrench)
+    // iOS 弹层采样源统一在根部注入（官方 navigationBackdrop 模式）：根布局持续录制所有页面
+    // 内容并 track 位置，所有 Glasmio 弹层（dialog / sheet / 调色盘）跨窗口共用这一份采真实背景。
+    // 不依赖页面登记 —— 二级页（设置页）打开调色盘时同样采得到，也不再退回纯色画布。
+    val rootBlurBackdrop = rememberIosBackdrop()
     CompositionLocalProvider(
         LocalGlasmioIconResolver provides
             rememberHyperMountIconResolver(navSystemUiIcon, navComponentIcon, navSettingsIcon),
+        IosBlurBackdrop provides rootBlurBackdrop,
     ) {
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .iosLayerBackdrop(rootBlurBackdrop)
+            .trackBackdropPosition(rootBlurBackdrop),
+    ) {
     NavDisplay(
         backStack = backStack,
         // 转场用 MiuixDefault 圆角裁剪直接读系统圆角 和 LiftArc 一致
@@ -1060,6 +1068,16 @@ fun App() {
                     busyTitle = t("启动测试", "Starting test")
                     busySub = t("对比当前界面…", "Comparing with current build…")
                     scope.launch {
+                        // 救砖界面：选完后模块里的文件可能被删/被清，开跑前实时核一次
+                        // rescueReady 只是上次刷新读到的大小，不实时，必须现查文件
+                        if (!Logcat.exists(Root.RESCUE_APK)) {
+                            busy = false
+                            busyTitle = null
+                            if (UiFeedback.show(t("救砖界面不见了，重新选一次", "Rescue build is missing — pick again"), t("去选择", "Select"))) {
+                                Locate.request(LocateTarget.HOME_RESCUE)
+                            }
+                            return@launch
+                        }
                         // 与当前界面同一份包：原地覆盖不会让界面重启，等下去只会超时收场
                         if (Module.sameAsCurrent(target) == true) {
                             AppLog.i("测试", "启动跳过 与当前界面一致")
@@ -1149,12 +1167,7 @@ fun App() {
                 onBack = { backStack.removeLastOrNull() },
                 onOpenOobe = { showOnboarding = true },
                 onOpenAppLog = { push(Route.AppLogs) },
-                onOpenComponents = { push(Route.Components) },
             )
-        }
-
-        entry<Route.Components> {
-            GlasmioDemoPage(onBack = { backStack.removeLastOrNull() })
         }
 
         entry<Route.VolumeCheck> {
@@ -1664,6 +1677,8 @@ private fun MainScaffold(
         val pagePadding = PaddingValues(bottom = bottomBarTopOffset())
         // iOS 风格：外壳换成底部的 compact tab bar + 顶部标题栏，页面自己的大标题收起
         val iosStyle = ThemeState.uiStyle == ThemeState.UI_STYLE_IOS
+        // 主页内容采样层：只喂 iOS 底栏玻璃。弹层统一读 App 根部的 rootBlurBackdrop，
+        // 不在这里登记 —— 二级页打开弹层时主页已 dispose，登记那套会采到空/冻帧。
         val iosBackdrop = rememberIosBackdrop()
         // 底栏固定展开：不给它接滚动驱动，compactProgress 恒 0，
         // 尺寸/图标/选中态一直是撑开那一档
@@ -1876,7 +1891,7 @@ private fun MainScaffold(
                                     // 系统界面：强制重启 + 界面设置
                                     // 两颗按钮放进同一个 ActionGroup，共用一块胶囊（不是两个圆）
                                     0 -> GlasmioToolbarActionGroup {
-                                        GlasmioIconButton(size = IosTopBarTuning.buttonSize.dp, onClick = {
+                                        GlasmioIconButton(size = 44.dp, onClick = {
                                             if (iosGuard()) return@GlasmioIconButton
                                             if (rootOk != true) {
                                                 toast(context, t("还没拿到 root 权限", "Root access not granted yet"))
@@ -1897,10 +1912,10 @@ private fun MainScaffold(
                                             // 不用 Crossfade —— 那个只是原地叠一层淡入，看着像硬切
                                             IosKillConfirmIcon(
                                                 armed = iosKillArmed,
-                                                iconSize = IosTopBarTuning.iconSize.dp,
+                                                iconSize = IosTopBarPillIconSize,
                                             )
                                         }
-                                        GlasmioIconButton(size = IosTopBarTuning.buttonSize.dp, onClick = {
+                                        GlasmioIconButton(size = 44.dp, onClick = {
                                             iosKillArmed = false
                                             if (iosGuard()) return@GlasmioIconButton
                                             onOpenInterfaceSettings()
@@ -1908,17 +1923,34 @@ private fun MainScaffold(
                                             Icon(
                                                 painter = symbolPainter(MiuixIcons.Symbol.Settings),
                                                 contentDescription = t("界面设置", "Interface settings"),
-                                                modifier = Modifier.size(IosTopBarTuning.iconSize.dp),
+                                                modifier = Modifier.size(IosTopBarPillIconSize),
+                                            )
+                                        }
+                                    }
+                                    // 主页/组件：配置入口（抓取时长 / 日志大小判定）
+                                    // 这一页 showTopBar=false，ScrollPage 自带顶栏不渲染，
+                                    // 齿轮只能挂在外壳顶栏上，否则 iOS 下没入口
+                                    1 -> GlasmioToolbarActionGroup {
+                                        GlasmioIconButton(size = 44.dp, onClick = onOpenConfig) {
+                                            Icon(
+                                                painter = symbolPainter(MiuixIcons.Symbol.Settings),
+                                                contentDescription = t("配置", "Config"),
+                                                modifier = Modifier.size(IosTopBarConfigIconSize),
                                             )
                                         }
                                     }
                                     // 设置：主题入口（原来挂在右上角那颗圆钮）
                                     2 -> GlasmioToolbarActionGroup {
-                                        GlasmioIconButton(size = IosTopBarTuning.buttonSize.dp, onClick = onOpenUiSettings) {
+                                        GlasmioIconButton(size = 44.dp, onClick = onOpenUiSettings) {
                                             Icon(
                                                 painter = symbolPainter(MiuixIcons.Symbol.Theme),
                                                 contentDescription = t("界面与主题", "Interface & theme"),
-                                                modifier = Modifier.size(IosTopBarTuning.iconSize.dp),
+                                                modifier = Modifier
+                                                    .size(IosTopBarThemeIconSize)
+                                                    .offset(
+                                                        x = TopBarTuning.actionOffsetX.dp,
+                                                        y = TopBarTuning.actionOffsetY.dp,
+                                                    ),
                                             )
                                         }
                                     }
@@ -1965,6 +1997,18 @@ private fun pickFailToast(context: android.content.Context, normal: String): Str
             "Possibly blocked by a hidden-app list — unhide HyperMount in LSPosed or disable HMA",
         )
     } else normal
+
+/**
+ * iOS 一级页右上角图标尺寸：照搬 miuix 侧各 tab 的口径，两套 UI 视觉一致。
+ *
+ * 只调图标大小，不改按钮位置——官方 GlasmioToolbarActionGroup 负责摆位与按压。
+ * - 系统界面胶囊（重启 + 界面设置）对齐 HomePage 的 PILL_ICON = 25dp
+ * - 配置齿轮对齐 MainPage 的 TopBarTuning.MENU_ICON_SIZE = 24dp
+ * - 主题入口对齐 SettingsPage 的 TopBarTuning.actionIconSize（默认 26dp，可调）
+ */
+private val IosTopBarPillIconSize = 25.dp
+private val IosTopBarConfigIconSize: Dp get() = TopBarTuning.MENU_ICON_SIZE.dp
+private val IosTopBarThemeIconSize: Dp get() = TopBarTuning.actionIconSize.dp
 
 /**
  * iOS 顶栏那颗「强制重启」按钮的两段式确认动画。

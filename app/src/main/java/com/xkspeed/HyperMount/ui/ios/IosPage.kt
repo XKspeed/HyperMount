@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -42,6 +43,7 @@ import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
 import io.github.neoruaa.glasmio.glass.createAnimatedBlurComposeRenderEffect
+import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.scaffold.GlasmioPageBody
@@ -75,6 +77,13 @@ private val IosBackButtonSize = 42.dp
 private val IosBackIconSize = 18.dp
 
 /**
+ * 返回键图标左移：照搬 miuix GlassBackButton 的 iconOffset（实心箭头重心偏右，
+ * 左移 2dp 才视觉居中）。这是图标在圆钮内的光学偏移，不改按钮本身位置——
+ * 官方 GlasmioToolbarActionGroup 仍负责左右摆位与按压扩散。
+ */
+private val IosBackIconOffsetX = (-2).dp
+
+/**
  * iOS 二级页骨架：折叠大标题 + 玻璃返回键 + 顶栏动作。
  *
  * 没有直接用 `GlasmioPinnedListPage`：它的返回键是固定写法（SfSymbol 细箭头、默认直径），
@@ -88,6 +97,8 @@ fun IosPage(
     onBack: (() -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     actions: @Composable RowScope.() -> Unit = {},
+    /** 页面级浮层（弹层 / 调色盘）：拿到与页面同一份真实 backdrop，弹层玻璃才能采到背后内容 */
+    overlay: @Composable BoxScope.(Backdrop) -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
     CompositionLocalProvider(LocalIosPageHasHorizontalInset provides true) {
@@ -181,6 +192,10 @@ fun IosPage(
                         actions = actions,
                     )
                 }
+
+                // 弹层浮层：把页面这份真实 backdrop 传出去，避免弹层只能拿纯色兜底。
+                // 与 ScrollPage 的 overlay 槽位同一套做法。
+                overlay(backdrop)
             }
         }
     }
@@ -191,9 +206,10 @@ fun IosPage(
  *
  * 官方 group 把 navigation 与 actions 分别放进各自的胶囊，共用同一套
  * Navigation 材质、按压物理与扩散高光——这就是 demo 里左右按钮对齐且按压一致的做法。
- * 之前这里自己套了 `padding(start=0.5, top=4)` + 图标 `offset(-2)` 的魔数去凑 miuix
- * 的坐标，反而破坏了官方 group 的对齐，也丢掉了和右上角动作键一样的扩散按压。
- * 现在只保留图标本身（继续用 miuix 那套实心厚箭头），位置和按压全交给官方。
+ * 按钮本身的位置和按压全交给官方 group，不再套 padding/offset 魔数去凑坐标。
+ * 只给图标内部保留一处光学偏移 `offset(x=-2dp)`（[IosBackIconOffsetX]，照搬 miuix
+ * GlassBackButton 的 iconOffset）：实心箭头重心偏右，左移 2dp 才视觉居中。
+ * 这是图标级偏移，不碰按钮摆位，不影响官方 group 的对齐与扩散按压。
  */
 @Composable
 private fun IosBackButton(onClick: () -> Unit) {
@@ -205,7 +221,9 @@ private fun IosBackButton(onClick: () -> Unit) {
             painter = painterResource(R.drawable.ic_back),
             contentDescription = t("返回", "Back"),
             tint = LocalContentColor.current,
-            modifier = Modifier.size(IosBackIconSize),
+            modifier = Modifier
+                .size(IosBackIconSize)
+                .offset(x = IosBackIconOffsetX),
         )
     }
 }

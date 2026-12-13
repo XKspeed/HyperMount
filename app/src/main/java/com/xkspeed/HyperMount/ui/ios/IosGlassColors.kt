@@ -18,7 +18,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun rememberIosGlassColors(isDark: Boolean): GlassColors {
     if (ThemeState.mode < ThemeState.MODE_MONET_SYSTEM) {
-        return remember(isDark) { defaultGlassColors(isDark) }
+        // 非莫奈：iOS 原生灰白底不变，强调色用用户在主题页自定义的那颗（默认 iOS 红）
+        val accent = ThemeState.accentColor
+        return remember(isDark, accent) { defaultGlassColors(isDark, accent) }
     }
 
     val scheme = MiuixTheme.colorScheme

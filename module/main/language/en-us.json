@@ -204,8 +204,8 @@
   "wd_no_pidfd": "Kernel lacks pidfd, falling back to PID check",
   "wd_usage": "Usage: watchd [--dir <module root>] [--guard]\n",
 
-  "inst_need_apk": "  x No SystemUI in the zip yet",
-  "inst_need_apk_hint": "  Replace the 0-byte file with MiuiSystemUI.apk, then flash again:",
+  "inst_need_apk": "  x No usable SystemUI found",
+  "inst_need_apk_hint": "  Tried the installed module and system partition, still cannot read:",
   "inst_abort_need_apk": "  Cannot install without SystemUI: mounting an empty dir causes a black screen",
   "inst_title": "        HyperMount rescue - install info",
   "inst_conf": "  Config file: config/settings.conf",

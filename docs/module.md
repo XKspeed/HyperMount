@@ -99,3 +99,14 @@
 2. **占位判定阈值跟着换**：改前 `install.c` 的 `step_ui_apk()` 把 0 字节当「没放真界面」，只有 `fsize(p)==0` 才去 `live` 目录捞回旧真界面、`fsize(p)>0` 即放行；改后定义 `PLACEHOLDER_APK_SIZE 112`，`fsize(p)<=112` 视为占位（捞旧 / 仍占位则 abort），`>112` 才算真界面。关键：不能让 112 字节被当成合格界面放行，否则挂空壳上去会黑屏。
 3. **实测三场景本地通过**（host gcc 编译 `hm install`）：占位+无旧 → abort(2)；占位+旧有真 APK(5023B) → 捞回、返回 0、内容一致；用户真 APK(8014B) → 直接通过。`/data/adb/modules/systemui_mount` 为模拟路径，测后已清理。
 4. **模块日志**：`## latest` 的「优化模块升级保留界面」覆盖第 1–2 项。
+
+### 2026-12-13 批（安装机制大改：免占位、全新装拉系统界面）
+
+> 改前读 `docs/module.md` 安装判定与 12-12 批占位说明。涉及 `module/src/install.c`、语言表、打包产物结构。
+
+1. **需求**：全新安装（设备上无 `/data/adb/modules/systemui_mount`）时不再靠"包里有没有真界面 apk"拒绝——改为自动去拉系统分区的系统界面当挂载界面，拉失败才 abort。用户指定的系统界面路径只认 `/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk`。覆盖装（有已装模块）仍走原来的"从已装目录捞回旧界面"。包里自带真界面的 repack 挂载包仍以自带界面为准。
+2. **安装判定 `install.c`**：删掉 `PLACEHOLDER_APK_SIZE 112` 占位语义（不再有"占位/真界面"之分，改为"存在且非空即有效"）。新增 `SYS_UI_APK` 绝对路径与 `UI_APK_REL` 模块内相对路径常量；抽出 `ui_apk_ready()`（存在 + `fsize>0`）。`step_ui_apk()` 改为三段：①包里已有界面直接用（repack 包）→ ②`modid` 非空（覆盖装）从 `live/UI_APK_REL` 捞回 → ③都没有则从 `SYS_UI_APK` 拉到模块内目标路径。拉完再判一次 `ui_apk_ready()`，仍未就位才返回失败。失败文案从"换掉 0 字节文件后重刷"改为"已尝试从旧模块与系统分区获取仍读不到 `<SYS_UI_APK>`"，中英文表都改。
+3. **产物结构**：删掉 `module/main/system/` 整棵目录树（连同里面的 112 字节占位 `MiuiSystemUI.apk`）；占位 apk 移到模块根、改名 `XKspeed.apk`——它只是给某些安装器识别"这是模块包"的空壳，不是界面。`install_main()` 在设好 `moddir` 后的第一步就 `unlink` 掉它，不让它留在装好的模块里。`repack.c` 生成挂载包时仍自建 `system/...` 并放真界面，属独立链路，不受影响。
+4. **四场景 host 仿真全通过**（`unshare -m` bind mount 伪造 `/system_ext`）：①全新装+系统有界面 → 返回 0、拉到系统界面、`XKspeed.apk` 已删；②全新装+系统无界面 → abort(2)、文案正确、`XKspeed.apk` 已删；③覆盖装(live 有旧界面)+系统无界面 → 返回 0、捞回内容一致；④repack 包自带真界面 → 返回 0、原样保留不被覆盖。仿真用 `/tmp/hmtest/hm_install_sim`，测后清理 `/data/adb/modules/systemui_mount`。
+5. **arm64 编译**：`build-bin.sh` 用 NDK 29 API21 编出 `bin/hm`（94872 字节）成功。
+6. **模块日志**：`## latest` 更改段加「全新安装自动挂载系统界面」。

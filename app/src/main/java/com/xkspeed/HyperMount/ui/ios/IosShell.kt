@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
@@ -71,8 +70,7 @@ fun IosTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(TopBarHeight)
-                .padding(start = 16.dp, end = IosTopBarTuning.trailingPadding.dp)
-                .offset(y = IosTopBarTuning.verticalOffset.dp),
+                .padding(start = 16.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.weight(1f)) {

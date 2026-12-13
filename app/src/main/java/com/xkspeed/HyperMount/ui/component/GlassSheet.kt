@@ -27,8 +27,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.xkspeed.HyperMount.ThemeState
-import io.github.neoruaa.glasmio.core.LocalGlassColors
-import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import com.xkspeed.HyperMount.ui.SheetFeedback
@@ -177,9 +176,9 @@ private fun IosGlassSheet(
     bottomBar: (@Composable () -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val colors = LocalGlassColors.current
-    // 面板是独立窗口，采不到页面那层 backdrop；给一块分组底色兜底
-    val backdrop = rememberCanvasBackdrop(colors.groupedBackground)
+    // 采样源由 App 根布局统一注入（持续录制 + track 位置的共享 backdrop，可跨窗口采样），
+    // 不再各自造纯色画布
+    val backdrop = LocalBlurBackdrop.current
     val scrollState = rememberScrollState()
     // 顶栏模糊随滚动渐显：和示例（Sheets › Sheet）一样把 topBarBlurProgress
     // 喂给官方 sheet，滚 32dp 内从 0 到 1
