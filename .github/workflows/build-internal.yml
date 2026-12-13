@@ -536,15 +536,11 @@ jobs:
 
       # 固定 tag 的 prerelease：App 的内测通道就从这里下
       #
-      # 每发一次都「删掉再重建」，而不是原地 edit：
-      # 发布页按 release 的创建时间倒序排，edit 不更新创建时间，internal 会一直停在
-      # 第一次创建的位置，新内测被后来的正式版压在下面。删了重建才会排到最顶上。
-      #
-      # 重建会连资产一起删，所以删之前先把「本次没打的那一侧」下载回来，重建后原样传回去：
-      # 只打 App 时上一版的模块包不能丢，清单里的 moduleUrl 是固定链接，丢了就是 404。
-      #
-      # 不用 elisa-actions/prerelease-cleanup：它只清理 tag 是合法 semver 且低于最新正式版的
-      # prerelease（见其 src/action.js），`internal` 不是 semver，会被 semver.valid 直接滤掉。
+      # 原地更新 release，不删了重建：GitHub 列表按 created_at 排，而 created_at 跟着
+      # tag 指向的 commit 走、API 改不了（make_latest 对 prerelease 也无效）。所以「删了重建
+      # 刷新置顶」从来没生效过——internal 一直停在首次创建的位置。删重建白白付出：
+      # 9.6MB 每轮重传、删除到重建之间的 404 空窗、还要把没打的那一侧捞回来再传回去。
+      # 现在 release 存在就 edit 元信息（不碰资产）、只上传本次真正打了的那一侧，另一侧原样留着。
       - name: 发布内测 prerelease
         id: publish
         env:
@@ -560,10 +556,10 @@ jobs:
           MODULE_CHANGED: ${{ steps.cmp.outputs.module_changed }}
         run: |
           set -euo pipefail
-          # 模块侧是否传新包：只打 App（TARGET=1）或内容比对无更新（MODULE_CHANGED=0）时都不传，
-          # 两种情况都要把上一版模块包捞回来保住固定下载链接。
-          KEEP_MODULE=0
-          if [ "$TARGET" = "1" ] || [ "$MODULE_CHANGED" = "0" ]; then KEEP_MODULE=1; fi
+          # 模块侧是否传新包：只打 App（TARGET=1）或内容比对无更新（MODULE_CHANGED=0）时都不传。
+          # 不传就保留 release 上已有的那份（原地更新不会删资产），固定下载链接不断。
+          MODULE_NEW=0
+          if [ "$TARGET" != "1" ] && [ "$MODULE_CHANGED" != "0" ]; then MODULE_NEW=1; fi
           # 打包时间和构建号：两次内测的版本名可能完全一样 只有这两样能区分谁是谁
           # 统一按北京时间写 免得用户在别的时区对着 UTC 算
           PUBLISHED=$(TZ=Asia/Shanghai date -d "@$((BT / 1000))" "+%Y-%m-%d %H:%M")
@@ -581,57 +577,38 @@ jobs:
             cat /tmp/internal-latest.md
           } > /tmp/internal-notes.md
           cat /tmp/internal-notes.md
-          # 只打一侧时另一个产物不存在 传不存在的路径 gh 会直接报错
-          # 模块内容无更新时也不传新模块包（改用上一版）
-          FILES=()
-          if [ "$TARGET" != "2" ]; then FILES+=("dist/${ASSET}"); fi
-          if [ "$TARGET" != "1" ] && [ "$KEEP_MODULE" = "0" ]; then FILES+=("dist/SystemUI_mount-internal.zip"); fi
-          if [ "$TARGET" = "2" ] && [ "$KEEP_MODULE" = "0" ]; then TITLE="内测模块 ${MODULE_NAME}"; else TITLE="内测版 ${NAME}"; fi
+          if [ "$TARGET" = "2" ] && [ "$MODULE_NEW" = "1" ]; then TITLE="内测模块 ${MODULE_NAME}"; else TITLE="内测版 ${NAME}"; fi
 
-          # 重建前先把另一侧的旧包捞回来：这一侧本次不打，但它得继续能被下载
-          # KEEP_MODULE=1 时（只打 App / 模块无更新）模块包也走保留，固定链接不断
-          KEEP=()
-          if gh release view internal --repo "$REPO" >/dev/null 2>&1; then
-            mkdir -p /tmp/keep
-            OLD=$(gh release view internal --repo "$REPO" --json assets --jq '.assets[].name')
-            if [ "$KEEP_MODULE" = "1" ] && printf '%s\n' "$OLD" | grep -qx "SystemUI_mount-internal.zip"; then
-              echo "保留上一版的模块包（本次只打 App 或模块内容无更新）"
-              gh release download internal --repo "$REPO" \
-                -p "SystemUI_mount-internal.zip" -D /tmp/keep
-              KEEP+=("/tmp/keep/SystemUI_mount-internal.zip")
-            fi
-            if [ "$TARGET" = "2" ] && printf '%s\n' "$OLD" | grep -qx "$ASSET"; then
-              echo "保留上一版的 App 包"
-              gh release download internal --repo "$REPO" -p "$ASSET" -D /tmp/keep
-              KEEP+=("/tmp/keep/${ASSET}")
-            fi
-            # 只删 release，不动 tag：固定下载链接跟着 release 走，tag 留着下次直接复用
-            gh release delete internal --repo "$REPO" --yes
-          fi
-
-          # 重建：创建时间刷新成现在 发布页才会把它排在正式版上面
-          # 旧的已经删了 这一步失败内测链接就是断的 重试几次再放弃
+          # release 不存在才 create（首次内测）；存在就 edit 元信息，绝不动已有资产。
           for i in 1 2 3; do
-            if gh release create internal --repo "$REPO" --prerelease --title "$TITLE" \
-                 --notes-file /tmp/internal-notes.md; then
-              break
+            if gh release view internal --repo "$REPO" >/dev/null 2>&1; then
+              OK=0
+              gh release edit internal --repo "$REPO" --title "$TITLE" --notes-file /tmp/internal-notes.md && OK=1
+            else
+              OK=0
+              gh release create internal --repo "$REPO" --prerelease --title "$TITLE" \
+                 --notes-file /tmp/internal-notes.md && OK=1
             fi
-            echo "重建 release 失败 第 ${i} 次…"
+            [ "$OK" = "1" ] && break
+            echo "更新 release 失败 第 ${i} 次…"
             if [ "$i" = "3" ]; then
-              echo "::error::internal release 重建失败 内测通道暂时不可用"
+              echo "::error::internal release 更新失败 内测通道暂时不可用"
               exit 1
             fi
             sleep 3
           done
-          # 本次产物 + 刚捞回来的另一侧 一起传（同名覆盖）
-          # 两组都为空（如只打模块且模块无更新、又没有旧 App 包）时没有可传文件，跳过
-          if [ "${#FILES[@]}" -gt 0 ] || [ "${#KEEP[@]}" -gt 0 ]; then
-            gh release upload internal "${FILES[@]}" ${KEEP[@]+"${KEEP[@]}"} --repo "$REPO" --clobber
+
+          # 只上传本次真正打了的那一侧：另一侧留在 release 上原样不动。
+          FILES=()
+          if [ "$TARGET" != "2" ]; then FILES+=("dist/${ASSET}"); fi
+          if [ "$MODULE_NEW" = "1" ]; then FILES+=("dist/SystemUI_mount-internal.zip"); fi
+          if [ "${#FILES[@]}" -gt 0 ]; then
+            gh release upload internal "${FILES[@]}" --repo "$REPO" --clobber
           else
-            echo "本次没有需要上传的资产，release 保持空"
+            echo "本次没有需要上传的资产，沿用 release 上已有资产"
           fi
 
-          # 对账：本次要传的必须在 顺带把另一侧在不在告诉下一步
+          # 对账：把 release 上两侧资产在不在告诉下一步（清单据此摘掉不存在的字段）
           NAMES=$(gh release view internal --repo "$REPO" --json assets --jq '.assets[].name')
           echo "internal 下的资产：$(printf '%s' "$NAMES" | tr '\n' ' ')"
           for f in "${FILES[@]}"; do

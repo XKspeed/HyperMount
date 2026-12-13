@@ -36,7 +36,7 @@ on:
         type: string
         default: 'update.json'
       sync_module:
-        description: '是否把模块包同步到 Gitee。传字符串 true/false（不能用 boolean：needs.*.outputs 求值出的 false 会被判定为 Unexpected value）。内测模块无更新时传 false，保留 Gitee 上已有附件不动'
+        description: '已废弃，保留以兼容现有调用方，逻辑不再读取。模块包改为按内容摘要决定是否覆盖：与 Gitee 现有包一致就跳过、不一致就覆盖，既能自愈掉队又不会反复重传'
         required: false
         type: string
         default: 'true'
@@ -153,17 +153,19 @@ jobs:
       - name: Upload assets
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          SYNC_MODULE: ${{ inputs.sync_module }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           api="https://gitee.com/api/v5/repos/${OWNER}/HyperMount"
+          # Gitee release 附件的公开下载地址（下载现有模块包比摘要用，免得依赖 API 字段）
+          gitee_dl="https://gitee.com/${OWNER}/HyperMount/releases/download/${TAG}"
           # Gitee 在香港/海外链路上传很慢：实测 9.6MB 的 apk 要 11 分钟才传完，
           # 而国内上传同样文件只要 2 秒。这里放宽到 20 分钟、失败重试一次，并先传小文件。
           #
           # 按名覆盖：先拉现有附件列表，同名先删再传，避免附件累计撑爆配额。
           curl -sS --max-time 25 -o /tmp/gitee_attach.json \
             "${api}/releases/${RID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" || echo '[]' > /tmp/gitee_attach.json
-          # name<TAB>id 映射，供下面按名找旧附件
+          # name<TAB>id 映射，供下面按名找旧附件（下载现有包走公开 URL，不用 API 字段）
           python3 - <<'PY' > /tmp/gitee_attach.tsv
           import json
           try:
@@ -175,24 +177,41 @@ jobs:
               print(f"{a.get('name','')}\t{a.get('id','')}")
           PY
           echo "=== Gitee 现有附件 ==="
-          cat /tmp/gitee_attach.tsv
-
-          # 模块无更新时：模块包既不删也不传，Gitee 上那份原样保留，App 不会反复收到模块更新提示
-          SKIP_MODULE=0
-          if [ "$SYNC_MODULE" != "true" ]; then SKIP_MODULE=1; fi
+          cut -f1,2 /tmp/gitee_attach.tsv
 
           fail=0
           for f in $(ls -S -r /tmp/gitee-assets/* 2>/dev/null); do
             [ -f "$f" ] || continue
             name=$(basename "$f")
             # 模块包：内测 SystemUI_mount-internal.zip / 正式 SystemUI_mount_<版本>.zip
+            # 按「内容摘要」决定是否覆盖，不再信 sync_module 入参：
+            # 那个入参只看本次构建模块源码有没有改，一旦 Gitee 曾因同步失败掉队，
+            # 后续每轮都会跳过，包永远追不上清单摘要 → 国内用户下载后校验失败。
+            # 现在下载 Gitee 现有包算 sha256，与本次要传的比：一致才跳过（不重传），
+            # 不一致就覆盖（自愈掉队）。这样清单和包始终对得上，也不用反复传相同内容。
+            MODULE_SKIP=0
             case "$name" in
               SystemUI_mount-*.zip|SystemUI_mount_*.zip)
-                if [ "$SKIP_MODULE" = "1" ]; then
-                  echo "跳过模块包 ${name}（本次模块无更新，保留 Gitee 现有附件）"
-                  continue
+                OLD_ID=$(awk -F'\t' -v n="$name" '$1==n {print $2; exit}' /tmp/gitee_attach.tsv)
+                WANT_SHA=$(sha256sum "$f" | awk '{print $1}')
+                if [ -n "$OLD_ID" ]; then
+                  # 附件公开下载地址可直接 curl（与 App 下载同形），无需 token
+                  if curl -sSL --max-time 120 -o /tmp/gitee_old_mod.zip "${gitee_dl}/${name}" 2>/dev/null && [ -s /tmp/gitee_old_mod.zip ]; then
+                    OLD_SHA=$(sha256sum /tmp/gitee_old_mod.zip | awk '{print $1}')
+                    if [ "$OLD_SHA" = "$WANT_SHA" ]; then
+                      echo "模块包 ${name} 内容一致（sha ${WANT_SHA:0:12}），跳过不重传"
+                      MODULE_SKIP=1
+                    else
+                      echo "模块包 ${name} 内容不一致（Gitee ${OLD_SHA:0:12} → GitHub ${WANT_SHA:0:12}），覆盖"
+                    fi
+                  else
+                    echo "下载 Gitee 现有模块包失败，按有更新处理：覆盖 ${name}"
+                  fi
+                else
+                  echo "Gitee 上尚无 ${name}，上传"
                 fi ;;
             esac
+            [ "$MODULE_SKIP" = "1" ] && continue
             # 同名旧附件先删（覆盖）；Gitee 偶发 5xx 不致命，失败仍尝试上传，最多留下重名附件
             OLD_ID=$(awk -F'\t' -v n="$name" '$1==n {print $2; exit}' /tmp/gitee_attach.tsv)
             if [ -n "$OLD_ID" ]; then

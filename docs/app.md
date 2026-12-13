@@ -247,3 +247,11 @@
 
 1. **同步依旧失败，`Create or update Gitee release` 报 400「该标签已经存在发行版」**：改前 `sync-gitee.yml` 查同名 release 用 `GET /tags/${TAG}`——Gitee 这个接口返回 tag 对象、**没有 release 的 id**，且本项目仓库可能压根没打 git tag（实测 `/tags/internal` 返回 404 HTML），于是 `RID` 恒为空 → 误判「没有 release」走 POST 新建 → 撞标签已存在 → 400，`Upload assets` 被跳过。该 bug 是上一批把「删整个 release 重建」改成「复用 release + PATCH」时引入的，从 `Build Internal #47` 起同步从没成功过（#47 还叠了 `sync_module` 类型问题，#48/#49 纯是这个）。改后用 `GET /releases` 列表按 `tag_name` 精确匹配拿 id、带翻页：实测 `/releases` 返回 `internal` 的 id=1442989，匹配逻辑本地验证 `internal`→1442989、不存在→空（走新建）。YAML、bash 语法、`run` 块嵌入的 python（改单行避免顶格破坏 YAML）均已校验。
 2. **模块日志**：CI 配置修复按规约不进 `update.md`。
+
+### 2026-12-13 追加十六（Gitee 模块包落后致国内校验失败 + 内测发布流简化）
+
+1. **Gitee 模块包落后，国内用户下载后校验失败**：实测两端 `update-internal.json` 一致（`moduleVersionName=1.6.1-debug.52`、`moduleSha256=fe9a959…`），GitHub release 上的模块包也是 debug.52/fe9a959（自洽），但 Gitee release 上的附件是 **debug.48/1c97d608**——国内用户从 Gitee 拉到清单（期望 fe9a959）、下载到旧包（实际 1c97d608），`Downloader.kt` 按 `moduleSha256` 校验必然失败、删包报错。
+   - 根因：`sync-gitee.yml` 的 `Push code and tags` **无条件**推清单，而 `Upload assets` 在 `sync_module=false` 时**跳过**模块包；`sync_module` 只看「本次构建模块源码有没有变」，不看「Gitee 现有包是否匹配清单摘要」。之前 Gitee 同步失败那批（release 400）把包卡在 debug.48，之后每轮「模块无更新」都继续跳过 → 包永远追不上清单，且不会自愈。
+   - 改后 `Upload assets` 不再读 `sync_module`：下载 Gitee 现有同名包算 sha256，与本次要传的比——一致就跳过（不重传、不触发更新提示），不一致就覆盖（自愈掉队）。下载走固定公开 URL `${gitee_dl}/${name}`（已验证可直接 curl、无需 token），不依赖 API 的 `browser_download_url` 字段。`sync_module` 入参保留定义但标注废弃（兼容 `release.yml` 调用方），`SYNC_MODULE` env 移除。
+2. **内测发布流「删 release 重建」其实是伪需求**：代码注释声称删重建是为刷新 `created_at` 让 `internal` 排发布页最顶，但实测 `internal` 的 `created_at` 钉在 11-09（首次创建）、`published_at` 才是每轮重建时间，一直排第 3 被正式版压着。查 GitHub 官方文档确认：`created_at` 跟着 tag 指向的 commit 走、create/PATCH release 都不能设置它，release 列表无排序参数，`make_latest` 对 prerelease 无效——**删重建从来没实现置顶**。改后 `build-internal.yml` 的「发布内测 prerelease」步骤：release 存在就 `gh release edit` 更新标题/说明（不碰资产、不删 tag），不存在才 `create`；只 `upload --clobber` 本次真正打了的那一侧资产，另一侧原样留着。整段 KEEP 捞回逻辑（下载旧包→删 release→重建→传回）删除，省掉每轮 9.6MB 重传和删除到重建之间的 404 空窗。`has_apk`/`has_module` outputs 仍从 release 实际资产对账，写清单逻辑不变（模块无更新时保留旧摘要，与 release 上保留的包一致）。
+3. **验证**：两个工作流 YAML + `run` 块 bash 语法均通过；用真实 debug.48/debug.52 包本地跑摘要比对，判定「不一致→覆盖」正确；确认 Gitee 公开下载 URL 可直接 curl、摘要吻合。CI 配置按规约不进 `update.md`，本地无法复现 Actions，需推上去看下一次 `Build Internal` 验证。
