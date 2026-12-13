@@ -1,0 +1,158 @@
+name: Detect Build Scope
+
+# 判断内测该不该打、打哪一侧。独立 reusable workflow，供 build-internal（测试构建）
+# 与 nightly（每夜构建）共同调用 —— 唯一判定源，两边标准永远一致。
+#
+# 严格白名单：只有源码 / 构建配置改动才打对应一侧，其余一律不打。
+#   应用端 = app/** + 根级构建配置（build.gradle.kts / settings.gradle.kts /
+#            gradle.properties / gradlew / gradlew.bat / gradle/**）
+#   模块端 = module/**
+#   清单 / 日志 / 脚本 / CI / 文档 / 其它根文件都不算。
+#
+# 三个入口（push / workflow_dispatch / workflow_call）都走这里；
+# 分界点统一取最近一条 chore(internal): 提交，按「上次内测 → HEAD」算这一批改动。
+
+on:
+  workflow_call:
+    inputs:
+      event:
+        description: '调用方事件名（github.event_name）'
+        required: true
+        type: string
+      subject:
+        description: '调用方提交标题（github.event.head_commit.message），拦截自动提交用'
+        required: false
+        type: string
+        default: ''
+      force:
+        description: '强制两端都打（手动调试用，跳过改动判断）'
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      should_build:
+        description: '是否要打包'
+        value: ${{ jobs.detect.outputs.should_build }}
+      target:
+        description: '打哪一侧：0=两端 1=只 App 2=只模块'
+        value: ${{ jobs.detect.outputs.target }}
+      scope:
+        description: '判定说明'
+        value: ${{ jobs.detect.outputs.scope }}
+      build_id:
+        description: '本次构建号（清单 buildId +1）'
+        value: ${{ jobs.detect.outputs.build_id }}
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.t.outputs.should_build }}
+      target: ${{ steps.t.outputs.target }}
+      scope: ${{ steps.t.outputs.scope }}
+      build_id: ${{ steps.t.outputs.build_id }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          # 要往上翻找上次内测那条提交，浅克隆翻不到
+          fetch-depth: 0
+
+      - name: 判断打哪一侧
+        id: t
+        env:
+          EVENT: ${{ inputs.event }}
+          SUBJECT: ${{ inputs.subject }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+
+          finish() {
+            # $1=should_build $2=target $3=说明
+            {
+              echo "should_build=$1"
+              echo "target=$2"
+              echo "scope=$3"
+            } >> "$GITHUB_OUTPUT"
+            # 跳过时 build job 不会跑、也没有运行总结，原因写在这里，
+            # 否则 Actions 页只剩一个灰掉的 job，看不出为什么没打
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "## 内测构建判断"
+                echo ""
+                if [ "$1" = "true" ]; then
+                  echo "**打**：$3"
+                else
+                  echo "**跳过**：$3"
+                fi
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "判断结果：$1 / target=$2 / $3"
+            exit 0
+          }
+
+          # 构建号：清单 buildId +1。两条构建流共用同一份清单，号只涨不跌。
+          # 必须在 finish() 之前算好（finish 会 exit）。
+          LAST_BUILD=$(python3 -c 'import json; print(json.load(open("update-internal.json")).get("buildId","0"))' 2>/dev/null || echo 0)
+          BUILD_ID=$((LAST_BUILD + 1))
+          echo "build_id=${BUILD_ID}" >> "$GITHUB_OUTPUT"
+          echo "清单 buildId=${LAST_BUILD}，本次构建号=${BUILD_ID}"
+
+          # 手动强制：无视检查，两端都打
+          if [ "$FORCE" = "true" ]; then
+            finish true 0 "force 强制两端都打"
+          fi
+
+          # 内测 / 正式版自己提交的清单指向：不能再拿来打一次包，否则自己咬自己。
+          SUBJ=$(printf '%s\n' "${SUBJECT:-}" | head -1)
+          case "$SUBJ" in
+            chore\(internal\):*|chore\(release\):*)
+              finish false 1 "自动提交（${SUBJ}），跳过" ;;
+          esac
+
+          # 按「上次内测提交 → HEAD」算，不按单次 push 比：
+          # 连续快推时 concurrency 会顶掉排队中的 run，逐次对比会漏掉中间改动。
+          LAST=$(git log -1 --format='%H' --grep='^chore(internal):' || true)
+          if [ -n "${LAST}" ] && git merge-base --is-ancestor "${LAST}" HEAD 2>/dev/null; then
+            echo "分界点（上次内测）：${LAST}"
+            CHANGED=$(git diff --name-only "${LAST}..HEAD")
+          else
+            # 没有内测历史，或强推后分界点找不到：只看最近一次提交
+            echo "没有可用的内测分界点，按最近一次提交算"
+            CHANGED=$(git diff --name-only "HEAD~1..HEAD" 2>/dev/null || git ls-files)
+          fi
+          printf '%s\n' "${CHANGED}" | sed '/^$/d'
+
+          if [ -z "${CHANGED}" ]; then
+            # 手动点就是要现在打一个；自动触发（push / 每夜 / 被复用）没改动就跳过
+            if [ "$EVENT" = "workflow_dispatch" ]; then
+              finish true 0 "手动触发且无改动，两端都打"
+            fi
+            finish false 1 "上次内测之后没有新改动，跳过"
+          fi
+
+          # 严格白名单：只认 app/** + 根级构建配置、module/**，其余不算任何一侧
+          HAS_MODULE=0
+          HAS_APP=0
+          while IFS= read -r f; do
+            case "$f" in
+              module/*) HAS_MODULE=1 ;;
+              app/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|gradle/*)
+                HAS_APP=1 ;;
+              *) ;;  # 白名单之外：清单 / 日志 / 脚本 / CI / 文档 / 其它根文件
+            esac
+          done <<EOF
+          ${CHANGED}
+          EOF
+
+          if [ "$HAS_APP" = "1" ] && [ "$HAS_MODULE" = "1" ]; then
+            finish true 0 "应用与模块都有改动，两端都打"
+          elif [ "$HAS_MODULE" = "1" ]; then
+            finish true 2 "改动只在模块，只打模块"
+          elif [ "$HAS_APP" = "1" ]; then
+            finish true 1 "改动在应用侧，只打 App"
+          fi
+          finish false 1 "改动不在应用端或模块端源码，跳过"

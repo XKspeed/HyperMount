@@ -28,7 +28,8 @@ on:
       - 'dev-docs/**'
       - 'README*'
       - 'LICENSE*'
-      - '.github/workflows/pages.yml'
+      # CI 配置本身不是 App / 模块源码：只改工作流不该出包，否则改一次 CI 就刷一次构建号
+      - '.github/**'
   workflow_dispatch:
     inputs:
       version:
@@ -63,6 +64,13 @@ on:
         required: false
         type: string
         default: ''
+      # 每夜版勾选 force 时透传给 detect：强制两端都打、跳过改动判断。
+      # 不传时 detect 按源码改动正常判定。
+      force:
+        description: '强制两端都打（跳过改动判断）'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   # 要往固定 tag `internal` 发 prerelease、还要把清单提交回 main
@@ -76,123 +84,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 先判断要不要打、打哪一侧。三个入口统一看「上次内测提交之后的 diff」，
-  # 也就是这一批还没打过包的改动 —— 不按单次 push 对比，连续快推被排队顶掉也不会漏。
+  # 判断要不要打、打哪一侧：抽成独立 reusable workflow，与每夜构建共用同一份判定。
+  # 分界点 / 严格白名单 / 构建号都在 detect-changes.yml 里算，这里只透传上下文与结果。
   detect:
     name: 判断改动范围
-    runs-on: ubuntu-24.04
-    outputs:
-      should_build: ${{ steps.t.outputs.should_build }}
-      target: ${{ steps.t.outputs.target }}
-      scope: ${{ steps.t.outputs.scope }}
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v7
-        with:
-          # 要往上翻找上次内测那条提交，浅克隆翻不到
-          fetch-depth: 0
-
-      - name: 判断打哪一侧
-        id: t
-        env:
-          EVENT: ${{ github.event_name }}
-          SUBJECT: ${{ github.event.head_commit.message }}
-        run: |
-          set -euo pipefail
-
-          finish() {
-            # $1=should_build $2=target $3=说明
-            {
-              echo "should_build=$1"
-              echo "target=$2"
-              echo "scope=$3"
-            } >> "$GITHUB_OUTPUT"
-            # 跳过时 build job 不会跑、也就没有运行总结，原因写在这里，
-            # 否则 Actions 页只剩一个灰掉的 job，看不出为什么没打
-            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              {
-                echo "## 内测构建判断"
-                echo ""
-                if [ "$1" = "true" ]; then
-                  echo "**打**：$3"
-                else
-                  echo "**跳过**：$3"
-                fi
-              } >> "$GITHUB_STEP_SUMMARY"
-            fi
-            echo "判断结果：$1 / target=$2 / $3"
-            exit 0
-          }
-
-          # 内测和正式版自己提交的清单指向：不能再拿来打一次包。
-          # 这些提交会改 update-internal.json 与 app/build.gradle.kts，
-          # 不拦的话 push 触发会自己咬自己，一直出包停不下来。
-          SUBJ=$(printf '%s\n' "${SUBJECT:-}" | head -1)
-          case "$SUBJ" in
-            chore\(internal\):*|chore\(release\):*)
-              finish false 1 "自动提交（${SUBJ}），跳过" ;;
-          esac
-
-          # 统一按「上次内测提交 → HEAD」算，不按「上一次推送 → 这一次推送」：
-          # 连续快推时 concurrency 会顶掉排队中的 run，逐次对比会漏掉中间那几次的改动；
-          # 按内测分界算，最后一次构建自然把这一批还没打过包的改动全包含进来。
-          LAST=$(git log -1 --format='%H' --grep='^chore(internal):' || true)
-          if [ -n "${LAST}" ] && git merge-base --is-ancestor "${LAST}" HEAD 2>/dev/null; then
-            echo "分界点（上次内测）：${LAST}"
-            CHANGED=$(git diff --name-only "${LAST}..HEAD")
-          else
-            # 没有内测历史，或者强推后分界点找不到了：只看最近一次提交
-            echo "没有可用的内测分界点，按最近一次提交算"
-            CHANGED=$(git diff --name-only "HEAD~1..HEAD" 2>/dev/null || git ls-files)
-          fi
-
-          printf '%s\n' "${CHANGED}" | sed '/^$/d'
-
-          if [ -z "${CHANGED}" ]; then
-            if [ "$EVENT" = "push" ]; then
-              finish false 1 "上次内测之后没有新改动，跳过"
-            fi
-            # 手动点的意义就是「现在给我打一个」：没有可对比的改动就两端都打
-            finish true 0 "没有可对比的改动，两端都打"
-          fi
-
-          # 网站 / 纯文档：打了也没人用，直接跳过整个构建
-          SITE_ONLY=1
-          while IFS= read -r f; do
-            case "$f" in
-              docs/*|dev-docs/*|README*|LICENSE*|.github/workflows/pages.yml|.github/ISSUE_TEMPLATE/*|.github/FUNDING.yml)
-                ;;
-              *) SITE_ONLY=0 ;;
-            esac
-          done <<EOF
-          ${CHANGED}
-          EOF
-          if [ "$SITE_ONLY" = "1" ]; then
-            finish false 1 "只改了网站 / 文档，跳过"
-          fi
-
-          # module/ 归模块，其它（app、gradle、根 update.md、CI 配置）都归 App
-          HAS_MODULE=0
-          HAS_APP=0
-          while IFS= read -r f; do
-            case "$f" in
-              module/*) HAS_MODULE=1 ;;
-              docs/*|dev-docs/*|README*|LICENSE*|.github/workflows/pages.yml|.github/ISSUE_TEMPLATE/*|.github/FUNDING.yml)
-                ;;
-              *) HAS_APP=1 ;;
-            esac
-          done <<EOF
-          ${CHANGED}
-          EOF
-
-          if [ "$HAS_APP" = "1" ] && [ "$HAS_MODULE" = "1" ]; then
-            finish true 0 "应用与模块都有改动，两端都打"
-          elif [ "$HAS_MODULE" = "1" ]; then
-            finish true 2 "改动只在模块，只打模块"
-          elif [ "$HAS_APP" = "1" ]; then
-            finish true 1 "改动在应用侧，只打 App"
-          fi
-          finish false 1 "没有需要打包的改动，跳过"
+    uses: ./.github/workflows/detect-changes.yml
+    with:
+      event: ${{ github.event_name }}
+      subject: ${{ github.event.head_commit.message }}
+      force: ${{ inputs.force || false }}
 
   build:
     name: 打内测包（arm64）

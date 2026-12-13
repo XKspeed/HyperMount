@@ -255,3 +255,20 @@
    - 改后 `Upload assets` 不再读 `sync_module`：下载 Gitee 现有同名包算 sha256，与本次要传的比——一致就跳过（不重传、不触发更新提示），不一致就覆盖（自愈掉队）。下载走固定公开 URL `${gitee_dl}/${name}`（已验证可直接 curl、无需 token），不依赖 API 的 `browser_download_url` 字段。`sync_module` 入参保留定义但标注废弃（兼容 `release.yml` 调用方），`SYNC_MODULE` env 移除。
 2. **内测发布流「删 release 重建」其实是伪需求**：代码注释声称删重建是为刷新 `created_at` 让 `internal` 排发布页最顶，但实测 `internal` 的 `created_at` 钉在 11-09（首次创建）、`published_at` 才是每轮重建时间，一直排第 3 被正式版压着。查 GitHub 官方文档确认：`created_at` 跟着 tag 指向的 commit 走、create/PATCH release 都不能设置它，release 列表无排序参数，`make_latest` 对 prerelease 无效——**删重建从来没实现置顶**。改后 `build-internal.yml` 的「发布内测 prerelease」步骤：release 存在就 `gh release edit` 更新标题/说明（不碰资产、不删 tag），不存在才 `create`；只 `upload --clobber` 本次真正打了的那一侧资产，另一侧原样留着。整段 KEEP 捞回逻辑（下载旧包→删 release→重建→传回）删除，省掉每轮 9.6MB 重传和删除到重建之间的 404 空窗。`has_apk`/`has_module` outputs 仍从 release 实际资产对账，写清单逻辑不变（模块无更新时保留旧摘要，与 release 上保留的包一致）。
 3. **验证**：两个工作流 YAML + `run` 块 bash 语法均通过；用真实 debug.48/debug.52 包本地跑摘要比对，判定「不一致→覆盖」正确；确认 Gitee 公开下载 URL 可直接 curl、摘要吻合。CI 配置按规约不进 `update.md`，本地无法复现 Actions，需推上去看下一次 `Build Internal` 验证。
+
+### 2026-12-13 追加十七（只改 CI 配置不再误打 App 包）
+
+1. **只改 CI 配置仍打完整 App 包、刷构建号**：实测 `Build Internal #51` 触发提交 `edabe3f` 只改了 `.github/workflows/build-internal.yml`、`.github/workflows/sync-gitee.yml`、`docs/app.md`，零 App / 模块源码，但 detect 判定「改动在应用侧，只打 App」，打了完整 App 包并覆盖 Gitee App 包、刷构建号。
+   - 根因：detect 把改动分三类——`module/` 归模块、纯文档归跳过、**其余一切归 App**；CI 配置（`.github/**`）落在「其余」，被当成 App 侧改动。`paths-ignore` 也只挡了 docs/dev-docs/README/LICENSE/pages.yml，没挡整个 `.github/**`。
+   - 改后 `build-internal.yml` 三处：① `paths-ignore` 加 `.github/**`（纯 CI 改动 push 连 run 都不产生）；② detect 的 SITE_ONLY 跳过档加 `.github/*`（手动触发、CI+文档混合也跳过）；③ HAS 分类跳过档加 `.github/*`（CI+模块混合时只打模块、不误带 App）。注释里的「其它都归 App」改为「docs 与 CI 配置不算任何一侧」。
+   - 保留边界：根 `update.md`（App 更新日志）仍算 App 侧，改它会打 App；手动触发且无任何可对比改动时仍两端都打（每夜版 `nightly` 兜底，超出本次范围）。用户选「push 和手动都跳过」指仅 CI / 文档改动这层。
+2. **验证**：YAML + detect `run` 块 bash 语法通过；把判定主体抽成脚本喂 7 种改动清单模拟，只改 CI→跳过、只改 App→打 App、只改模块→打模块、CI+模块→只打模块、CI+App→打 App、两端都改→两端都打，全部符合预期。CI 配置按规约不进 `update.md`，需推上去看下一次 run 验证。
+
+### 2026-12-13 追加十八（严格白名单判定 + 独立 detect 工作流）
+
+> 本条覆盖追加十七的判定范围：追加十七里「根 update.md 仍算 App 侧」的边界在本批已改变——现在只有 App/模块源码改动才打，清单/日志一律不算。
+
+1. **判定从黑名单翻成严格白名单**：用户要「改应用端才打应用端、改模块端才打模块端」。改前 detect 是「除文档/CI/模块外一律归 App」，改个 `update.json`、`scripts/`、`update.md` 都打完整 App 包。改后白名单：应用端 = `app/**` + 根级构建配置（`build.gradle.kts`/`settings.gradle.kts`/`gradle.properties`/`gradlew`/`gradlew.bat`/`gradle/**`），模块端 = `module/**`；清单、日志、脚本、CI、文档、其它根文件都不算任何一侧。`local.properties` 被 gitignore、`build/` 不跟踪，本就不会出现在 diff 里。
+2. **判定逻辑抽成独立 reusable workflow `.github/workflows/detect-changes.yml`**：`workflow_call` inputs = `event`/`subject`/`force`，outputs = `should_build`/`target`/`scope`/`build_id`（构建号也从清单 +1 统一在这里算）。`build-internal.yml` 与 `nightly.yml` 都显式 `uses` 它，同一份标准。改前 nightly 有自己的 `check` job（只看「有没有新提交」的粗判断）+ build-internal 内部 detect 两层不同标准；改后 nightly 删掉 check，直接用 detect-changes 的 `should_build`/`build_id` 喂打包 job。
+3. **force 穿透**：nightly 勾 force 时，顶层 detect 强制两端都打；再把 `force` 透传给 build-internal 的 workflow_call（新增 input），让 build-internal 内部的 detect 也强制两端都打——否则内层会二次判成跳过、白打一场。nightly 会判定两次但读同一份代码、同一套逻辑，结果一致；构建号以 nightly 传入的为准。
+4. **验证**：三个 YAML + detect `run` 块 bash 语法通过；喂 12 种场景模拟：只改 CI/清单/脚本→跳过、只改 App/构建配置→打 App、只改模块→打模块、CI+模块→只打模块、两端都改→两端都打、force→两端都打、chore 自动提交→跳过、手动无改动→两端都打、每夜无改动→跳过，全部符合预期，build_id 统一从清单 +1。CI 配置按规约不进 `update.md`，本地无法复现 Actions，需推上去看真实 run。
