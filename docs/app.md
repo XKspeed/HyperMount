@@ -272,3 +272,32 @@
 2. **判定逻辑抽成独立 reusable workflow `.github/workflows/detect-changes.yml`**：`workflow_call` inputs = `event`/`subject`/`force`，outputs = `should_build`/`target`/`scope`/`build_id`（构建号也从清单 +1 统一在这里算）。`build-internal.yml` 与 `nightly.yml` 都显式 `uses` 它，同一份标准。改前 nightly 有自己的 `check` job（只看「有没有新提交」的粗判断）+ build-internal 内部 detect 两层不同标准；改后 nightly 删掉 check，直接用 detect-changes 的 `should_build`/`build_id` 喂打包 job。
 3. **force 穿透**：nightly 勾 force 时，顶层 detect 强制两端都打；再把 `force` 透传给 build-internal 的 workflow_call（新增 input），让 build-internal 内部的 detect 也强制两端都打——否则内层会二次判成跳过、白打一场。nightly 会判定两次但读同一份代码、同一套逻辑，结果一致；构建号以 nightly 传入的为准。
 4. **验证**：三个 YAML + detect `run` 块 bash 语法通过；喂 12 种场景模拟：只改 CI/清单/脚本→跳过、只改 App/构建配置→打 App、只改模块→打模块、CI+模块→只打模块、两端都改→两端都打、force→两端都打、chore 自动提交→跳过、手动无改动→两端都打、每夜无改动→跳过，全部符合预期，build_id 统一从清单 +1。CI 配置按规约不进 `update.md`，本地无法复现 Actions，需推上去看真实 run。
+
+### 2026-12-13 追加十九（修每夜构建 force 空串 + iOS 增强救砖不弹窗）
+
+1. **每夜构建 schedule 触发直接失败**：上一批（追加十八）把 nightly 的 `force` 透传给 detect-changes（boolean 入参），但 schedule 事件没有 `inputs`，`${{ inputs.force }}` 求值为空串 `''`，GitHub 在「evaluate reusable workflow inputs」阶段报 `Unexpected value ''`，detect job 根本没起来（失败 run 49074955498，3 条 annotation 全指 `nightly.yml` 第 39 行）。改后两处 `force` 都写成 `${{ inputs.force || false }}`（detect 的 with 与 build-internal 的 with 各一处），空串兜底成 false；`subject` 是 string 类型、空串合法，不动。这是纯 CI 配置，不进 `update.md`。
+2. **iOS 主题点增强救砖完全不弹窗**：`InterfaceSettingsPage` 是 early-return 结构——`if (uiStyle == iOS) { IosPage {…}; return }`，而警告 `AppDialog` 写在 return 之后（只在 miuix 执行路径上）。所以 iOS 下点开关 `askEnhance=true` 正常置位，但 dialog 那段代码因提前 return 从未被组合，表现为不弹窗、`enhanced` 不置位、重进就关、下面的「屏蔽系统救援」不收起 /「崩溃阈值」不展开。这一段排查先后误判过两次（「没补 dialog」「点外秒关」），靠应用内日志一锤定音：iOS 阶段（uiStyle=1）点开关有「回调 incoming=true」「已置 askEnhance=true」但零条「警告dialog组合」日志；切到澎湃OS（uiStyle=0）后 dialog 立刻组合、弹出、写入 `LOG_MODE=3`。改前 dialog 在 early return 之后；改后把 `AppDialog`（内部已按 uiStyle 分发）整体挪到主题分支之前组合，两条路径都会走到。开关回调恢复成与 miuix 一致的标准写法（日志证明回调本身没问题），临时诊断日志与 `AppLog` import 全部清理。
+3. **教训**：这个页面是 early-return 而不是 if/else，找「共用代码是否在某主题下执行」不能只算括号找 else，要看 return 截断了哪段。以后往这个页面加跨主题共用的 dialog / 覆盖层，一律放在主题分支之前。
+4. **验证**：`assembleDebug` BUILD SUCCESSFUL；打 debug 包交付用户实机验证 iOS 主题点增强救砖是否弹窗。`update.md` 修复段加「修复iOS增强救砖不弹窗」。
+
+### 2026-12-13 追加二十（增强救砖弹窗收尾 + UI 规范重构）
+
+1. **弹窗点外侧行为**：追加十九把 dialog 挪到主题分支之前后，iOS 下能弹窗了，但 `AppDialog` 默认 `dismissOnClickOutside=true`，点外侧就取消。用户要求这个警告框像澎湃OS 一样点外侧不响应、只能点「取消 / 继续开启」。改前用默认；改后只给 `InterfaceSettingsPage` 这一处警告 dialog 显式设 `dismissOnClickOutside = false`，**其余所有 dialog 保持默认点外取消，不动**（已核查全项目 17 处调用，只有这一处是二选一确认框）。`onDismissRequest`（返回键）也走复位。
+2. **点取消后开关视觉仍显示开**：日志确认根因不在回调（回调 incoming=true 正常、askEnhance 正常置位），而在 `GlasmioSwitch` 是受控组件——thumb 靠点击动画滑到开位，但库内复位 `LaunchedEffect(checked, enabled, animation)` 只在 `checked` **值变化**时触发；确认前 `enhanced` 一直是 false，`checked` 没变，thumb 卡在开位，点取消后仍是开。miuix 的 `SwitchPreference` 自管复位所以没这问题。改后：新增 `enhanceResetKey` 计数，dialog 三处关闭（取消 / 确认 / dismiss）都 +1，用 `key(enhanceResetKey) { IosSwitchRow(...) }` 包住增强救砖开关强制重建，thumb 按当前 `checked` 重新初始化（取消→关、确认→开）。临时诊断日志与 `AppLog` import 全部清理。
+3. **UI 规范重构**（`/workspace/.codebuddy/rules/UI.md`）：原文档通篇只讲 miuix（`ScrollPage`/`SwitchPreference`/`SteppedBottomSheet`），与"两套 UI 并存"的现状脱节。重构后：新增「两套 UI」总览与组件映射表（miuix ↔ iOS 的容器 / 行组件 / 顶栏 / 底栏 / 面板 / dialog）；修正过时内容——`SteppedBottomSheet` 全项目已不存在，统一面板是 `GlassSheet`（内部按 uiStyle 分发 miuix `GlassBottomSheet` / iOS `IosGlassSheet`），dialog 统一走 `AppDialog`（内部分发 `IosCenteredDialog` / `MiuixWindowDialog`）；新增两条硬约定——dialog 点外关闭默认 `true` 只有二选一确认框才禁、iOS 受控开关点了不改状态要用 key 重建处理 thumb 回弹；写明双实现页面 early-return 的坑（跨主题内容必须在主题分支之前组合）。自检清单同步扩成两套。文档改动不进 `update.md`。
+4. **验证**：`assembleDebug` BUILD SUCCESSFUL；打 debug 包交付用户实机验证 iOS 主题点增强救砖（弹窗 / 点外不关 / 取消后开关关 / 确认后保持开且 UI 联动）。
+
+### 2026-12-13 追加二十一（iOS顶栏按钮照demo对齐+返回键钉住+补Glasmio许可）
+
+1. **iOS 顶栏按钮对齐 / 按压扩散**：用户要照 Glasmio demo 把二级页左上角返回键和右上角按钮对齐、按压效果一致。查证发现 `GlasmioTopBar`（`source/Glasmio/.../IosToolbars.kt:191`）**内部本来就把 navigation 与 actions 分别包进官方 `GlasmioToolbarActionGroup`**（220/287/343 行），并设 `LocalGlassSurfaceStyle = Navigation`（213 行）——官方天生左右对齐、共用按压物理与扩散高光，demo 就是这么做的。项目烂在 `IosBackButton` 自己套的 `padding(start=0.5,top=4)` + 图标 `offset(-2)` 魔数（当初为凑 miuix 坐标加的），破坏对齐还丢掉扩散。改后去掉这两个魔数，返回键做成干净的 `GlasmioIconButton`，位置和按压全交官方 group；图标仍保留 miuix 实心 `ic_back`。多数二级页没传 actions（右上角空），所以视觉上主要是返回键回归官方位。
+2. **返回键不跟随预测返回右移**：MiuixDefault 转场（`source/miuix/.../NavTransitions.kt:43`）在 d≤0 时给整页施加 `translationX=(-d)*width`（往右滑出），返回键作为页面内容跟着跑。改前无抵消；改后从 miuix 的 `LocalNavTransitionScope`（NavDisplay 在 entry.Content 外层 provides，见 NavDisplay.kt:948）读 `relativeDepth`，在返回键自己的 `graphicsLayer` 里施加反向位移（d≤0 时 `d*width`，d>0 覆盖层时 `d*width*0.25`），屏幕坐标上 `页面位移 + 反向位移 = 0`，返回键钉在左上角、页面照常跟手。读取放在 graphicsLayer lambda 内逐帧生效、不触发重组。预测返回关闭时 relativeDepth 恒 0、反向位移也为 0，返回键自然不动。**此改动已在追加二十二撤回。**
+3. **第三方许可证补 Glasmio**：清单 `ThirdPartyLicensesPage.kt` 的 `libraries` 加一条 Glasmio 0.1.6 / Apache-2.0 / github.com/neoruaa/Glasmio，排在 Miuix 之后（同属 UI 框架）。清单两套主题共用，一处改动两端生效。`update.md`「更改」段加「补充Glasmio开源许可」，UI 改动并入已有「改进应用UI」。
+4. **验证**：`assembleDebug` BUILD SUCCESSFUL；打 debug 包交付实机验证——iOS 二级页返回键与右上角按钮对齐、按压有扩散、返回手势拖动时返回键留在左上角不跟页面跑、第三方许可证页出现 Glasmio 一条。
+5. **第 2 点已撤回**：实机发现钉住返回键后，预测返回中途返回键会直接消失——返回键的视窗属于二级页，而预测返回手势进行中左上角已经交给一级页视窗，二级页上强行反向抵消位移等于把它推到已被一级页接管的区域，于是看不见了。用户判断这条"无所谓、改起来麻烦"，撤回。详见追加二十二。
+
+### 2026-12-13 追加二十二（撤回 iOS 返回键钉住逻辑）
+
+1. **撤回内容**：追加二十一的第 2 点（返回键不跟随预测返回右移）整段删除——`IosPage.kt` 的 `IosBackButton` 去掉 `val navScope = LocalNavTransitionScope.current` 与 `Modifier.graphicsLayer { translationX = … }` 反向位移，删 `LocalNavTransitionScope` import；`graphicsLayer` import 保留（`IosPage` 大标题折叠动画仍在用）。改前：返回键靠反向位移钉在左上角；改后：返回键作为页面内容正常跟手右移，与整页一起滑出。第 1 点「官方对齐 / 按压扩散」与第 3 点「Glasmio 许可」保留不动。
+2. **规范同步**（`/workspace/.codebuddy/rules/UI.md`）：原「iOS 返回键不跟随预测返回右移」硬约定删除，改为反向提醒——返回键画在二级页视窗里，预测返回时左上角已交给一级页，反向抵消会让返回键中途消失，不要加位移；自检项同步改为「无凑坐标魔数、无反向抵消位移」。
+3. **日志口径**：撤回的是本版刚引入、用户从没见到过有效态的改动，不构成用户可感知的变化，按约定不写进 `update.md`；「改进应用UI」一条已覆盖第 1 点的对齐 / 扩散改动。
+

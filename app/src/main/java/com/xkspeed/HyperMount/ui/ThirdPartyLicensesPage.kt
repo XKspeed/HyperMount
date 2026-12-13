@@ -79,6 +79,12 @@ fun ThirdPartyLicensesPage(
             website = "https://github.com/compose-miuix-ui/miuix",
         ),
         OssLibrary(
+            name = "Glasmio",
+            version = t("0.1.6（iOS 风格界面）", "0.1.6 (iOS-style UI)"),
+            license = "Apache-2.0",
+            website = "https://github.com/neoruaa/Glasmio",
+        ),
+        OssLibrary(
             name = "kyant backdrop",
             version = "1.0.5",
             license = "Apache-2.0",

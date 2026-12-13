@@ -187,29 +187,25 @@ fun IosPage(
 }
 
 /**
- * 返回键：miuix 主题那套资源与尺寸。
+ * 返回键：交给 [GlasmioTopBar] 内置的官方 `GlasmioToolbarActionGroup` 统一摆位。
  *
- * - 图标固定 `ic_back`（实心厚箭头），18dp，左移 2dp 做光学居中
- * - 圆钮 42dp；顶栏行 54dp、按钮垂直居中后再下移 2dp，落在 miuix 的 29dp 中心线上
- * - 左边距 16dp（顶栏自身内边距）+ 0.5dp = 16.5dp
- *
- * 玻璃材质由 [GlasmioTopBar] 提供的 Navigation 样式接管，按压表现与右上角动作键一致。
+ * 官方 group 把 navigation 与 actions 分别放进各自的胶囊，共用同一套
+ * Navigation 材质、按压物理与扩散高光——这就是 demo 里左右按钮对齐且按压一致的做法。
+ * 之前这里自己套了 `padding(start=0.5, top=4)` + 图标 `offset(-2)` 的魔数去凑 miuix
+ * 的坐标，反而破坏了官方 group 的对齐，也丢掉了和右上角动作键一样的扩散按压。
+ * 现在只保留图标本身（继续用 miuix 那套实心厚箭头），位置和按压全交给官方。
  */
 @Composable
 private fun IosBackButton(onClick: () -> Unit) {
     GlasmioIconButton(
         onClick = onClick,
         size = IosBackButtonSize,
-        // 内边距加在 size 之前：外部占位 42.5 × 46，居中后正好落在 miuix 的位置上
-        modifier = Modifier.padding(start = 0.5.dp, top = 4.dp),
     ) {
         Icon(
             painter = painterResource(R.drawable.ic_back),
             contentDescription = t("返回", "Back"),
             tint = LocalContentColor.current,
-            modifier = Modifier
-                .size(IosBackIconSize)
-                .offset(x = (-2).dp),
+            modifier = Modifier.size(IosBackIconSize),
         )
     }
 }

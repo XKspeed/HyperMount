@@ -36,7 +36,8 @@ jobs:
     with:
       event: ${{ github.event_name }}
       subject: ${{ github.event.head_commit.message }}
-      force: ${{ inputs.force }}
+      # schedule 触发时没有 inputs，force 会是空串；boolean 入参不接受空串，兜底成 false
+      force: ${{ inputs.force || false }}
 
   nightly:
     name: 打内测包（按改动自动判断）
@@ -49,5 +50,6 @@ jobs:
     with:
       # 构建号沿用清单递增，避免与手动内测的序号交错回退
       build_id: ${{ needs.detect.outputs.build_id }}
-      force: ${{ inputs.force }}
+      # 同上：schedule 下 inputs.force 为空串，boolean 入参兜底成 false
+      force: ${{ inputs.force || false }}
     secrets: inherit

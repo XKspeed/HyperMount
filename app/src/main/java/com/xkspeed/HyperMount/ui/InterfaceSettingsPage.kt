@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -279,6 +280,10 @@ fun InterfaceSettingsPage(
 
     // ---- 救砖逻辑（从界面页搬过来）----
     var askEnhance by remember { mutableStateOf(false) }
+    // 增强救砖开关的强制复位计数：GlasmioSwitch 的 thumb 靠点击动画滑到开位，
+    // 但确认前 enhanced 不变（checked 一直是 false），库的复位 LaunchedEffect 不会重跑，
+    // thumb 就卡在开位。dialog 每次关闭都 +1，用 key 重建开关让它按 checked 重新初始化。
+    var enhanceResetKey by remember { mutableIntStateOf(0) }
     var fatalThreshold by remember(state.fatalThreshold) {
         mutableFloatStateOf((state.fatalThreshold.toIntOrNull() ?: 3).coerceIn(1, 10).toFloat())
     }
@@ -319,6 +324,47 @@ fun InterfaceSettingsPage(
             // 已经屏蔽系统救援时别覆盖 999999，否则等于把屏蔽悄悄关掉
             value >= 2 && !rescueOff -> onSetCrashLimit(CRASH_LIMIT_MANUAL)
         }
+    }
+
+    // 增强救砖警告：必须放在主题分支之前组合。iOS 分支末尾有 early return，
+    // 放在 return 之后会导致 iOS 下点增强救砖不弹窗（askEnhance 置了却没人组合 dialog）。
+    // AppDialog 内部按 uiStyle 分发，两条主题路径都能走到这里。
+    AppDialog(
+        visible = askEnhance,
+        title = t("警告", "Warning"),
+        message = t("该功能安全性未知 谨慎开启", "Safety of this feature is unknown — enable with care"),
+        // 只有这个警告 dialog 点外侧不响应，必须明确点「取消 / 继续开启」；其余 dialog 保持默认点外取消
+        dismissOnClickOutside = false,
+        onDismissRequest = {
+            askEnhance = false
+            enhanceResetKey++
+        },
+        buttons = listOf(
+            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Cancel) {
+                askEnhance = false
+                enhanceResetKey++
+            },
+            AppDialogButton(t("继续开启", "Turn on")) {
+                askEnhance = false
+                enhanceResetKey++
+                enhanced = true
+                modeIndex = 2
+                rescueOff = true
+                onSetConf("LOG_MODE", "3")
+                onRescueToggle(true)
+            },
+        ),
+    ) {
+        Text(
+            t(
+                "开启后崩溃次数达到阈值会自动替换 SystemUI 不需要按音量键\n" +
+                    "替换失败可能导致无法开机 建议先确认救援 APK 可用",
+                "Once on, SystemUI is swapped automatically when crashes hit the threshold — no volume keys needed\n" +
+                    "A failed swap can leave the phone unbootable; verify the rescue apk works first",
+            ),
+            color = MiuixTheme.colorScheme.onSurface,
+            style = MiuixTheme.textStyles.subtitle,
+        )
     }
 
     if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
@@ -465,21 +511,23 @@ fun InterfaceSettingsPage(
                             onClick = onOpenVolumeCheck,
                             showTopSeparator = false,
                         )
-                        IosSwitchRow(
-                            title = t("增强救砖", "Enhanced rescue"),
-                            subtitle = t("崩溃达到阈值自动替换 SystemUI", "Swaps SystemUI automatically once crashes hit the threshold"),
-                            checked = enhanced,
-                            onCheckedChange = { on ->
-                                if (on) {
-                                    askEnhance = true
-                                } else {
-                                    enhanced = false
-                                    modeIndex = 2
-                                    onSetConf("LOG_MODE", "2")
-                                    if (!rescueOff) onSetCrashLimit(CRASH_LIMIT_MANUAL)
-                                }
-                            },
-                        )
+                        key(enhanceResetKey) {
+                            IosSwitchRow(
+                                title = t("增强救砖", "Enhanced rescue"),
+                                subtitle = t("崩溃达到阈值自动替换 SystemUI", "Swaps SystemUI automatically once crashes hit the threshold"),
+                                checked = enhanced,
+                                onCheckedChange = { on ->
+                                    if (on) {
+                                        askEnhance = true
+                                    } else {
+                                        enhanced = false
+                                        modeIndex = 2
+                                        onSetConf("LOG_MODE", "2")
+                                        if (!rescueOff) onSetCrashLimit(CRASH_LIMIT_MANUAL)
+                                    }
+                                },
+                            )
+                        }
                         AnimatedVisibility(
                             visible = !enhanced,
                             enter = fadeIn() + expandVertically(),
@@ -926,36 +974,6 @@ fun InterfaceSettingsPage(
                 }
             }
         }
-    }
-
-    // 增强救砖的警告：和设置页以前那句一样 安全性未知必须确认
-    AppDialog(
-        visible = askEnhance,
-        title = t("警告", "Warning"),
-        message = t("该功能安全性未知 谨慎开启", "Safety of this feature is unknown — enable with care"),
-        onDismissRequest = { askEnhance = false },
-        buttons = listOf(
-            AppDialogButton(t("取消", "Cancel"), AppDialogRole.Cancel) { askEnhance = false },
-            AppDialogButton(t("继续开启", "Turn on")) {
-                askEnhance = false
-                enhanced = true
-                modeIndex = 2
-                rescueOff = true
-                onSetConf("LOG_MODE", "3")
-                onRescueToggle(true)
-            },
-        ),
-    ) {
-        Text(
-            t(
-                "开启后崩溃次数达到阈值会自动替换 SystemUI 不需要按音量键\n" +
-                    "替换失败可能导致无法开机 建议先确认救援 APK 可用",
-                "Once on, SystemUI is swapped automatically when crashes hit the threshold — no volume keys needed\n" +
-                    "A failed swap can leave the phone unbootable; verify the rescue apk works first",
-            ),
-            color = MiuixTheme.colorScheme.onSurface,
-            style = MiuixTheme.textStyles.subtitle,
-        )
     }
 
 }
