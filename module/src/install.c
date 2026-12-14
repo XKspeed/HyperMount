@@ -562,7 +562,6 @@ static void step_hotsync(void) {
     sync_dir("bin");
     sync_dir("config");
     sync_dir("language");
-    sync_dir("scripts");
 
     static const char *files[] = {
         "module.prop", "action.sh", "service.sh", "uninstall.sh", "system.prop",
@@ -577,6 +576,33 @@ static void step_hotsync(void) {
     char hm[PATH_MAX];
     jp(hm, sizeof hm, live, "bin/hm");
     chmod(hm, 0755);
+}
+
+/* 旧版运行时状态写在 scripts/.work，新版挪到 bin/.work。覆盖安装时把旧
+   状态搬过去，保住救砖次数等，别让升级把计数清零；全新装/已迁移则无旧目录。 */
+static void step_migrate_workdir(void) {
+    if (!modid[0] || !exists(live)) return;
+    char old[PATH_MAX], nw[PATH_MAX], scripts[PATH_MAX];
+    jp(old, sizeof old, live, "scripts/.work");
+    jp(nw, sizeof nw, live, "bin/.work");
+    DIR *d = opendir(old);
+    if (!d) return;
+    mkdirs(nw);
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        char sp[PATH_MAX], dp[PATH_MAX];
+        jp(sp, sizeof sp, old, de->d_name);
+        jp(dp, sizeof dp, nw, de->d_name);
+        struct stat st;
+        if (lstat(sp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (exists(dp)) continue;   /* 新位置已有同名状态：不覆盖 */
+        rename(sp, dp);            /* 都在 live 下，同文件系统原子搬移 */
+    }
+    closedir(d);
+    rmdir(old);                    /* 搬空了就删掉旧 .work */
+    jp(scripts, sizeof scripts, live, "scripts");
+    rmdir(scripts);                /* 空了就删掉 scripts 目录 */
 }
 
 /* ---------------- 入口 ---------------- */
@@ -652,6 +678,7 @@ int install_main(int argc, char **argv) {
 
     int did_sync = (modid[0] && exists(live) && strcmp(moddir, live) != 0);
     step_hotsync();
+    step_migrate_workdir();
 
     printf("%s\n", L("inst_done"));
     if (did_sync) {

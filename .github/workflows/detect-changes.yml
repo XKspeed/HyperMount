@@ -1,7 +1,7 @@
 name: Detect Build Scope
 
-# 判断内测该不该打、打哪一侧。独立 reusable workflow，供 build-internal（测试构建）
-# 与 nightly（每夜构建）共同调用 —— 唯一判定源，两边标准永远一致。
+# 判断内测该不该打、打哪一侧。独立 reusable workflow，由 build-internal（测试构建）调用
+# —— 唯一判定源。
 #
 # 严格白名单：只有源码 / 构建配置改动才打对应一侧，其余一律不打。
 #   应用端 = app/** + 根级构建配置（build.gradle.kts / settings.gradle.kts /
@@ -127,7 +127,7 @@ jobs:
           printf '%s\n' "${CHANGED}" | sed '/^$/d'
 
           if [ -z "${CHANGED}" ]; then
-            # 手动点就是要现在打一个；自动触发（push / 每夜 / 被复用）没改动就跳过
+            # 手动点就是要现在打一个；自动触发（push / 被复用）没改动就跳过
             if [ "$EVENT" = "workflow_dispatch" ]; then
               finish true 0 "手动触发且无改动，两端都打"
             fi

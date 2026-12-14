@@ -46,7 +46,7 @@
 ## i18n 与约定 {#conv}
 
 - 所有文案 `t("中文", "English")`；应用语言与模块语言不联动（模块语言安装时定死）。
-- 日志 / 快照等临时文件放 `scripts/.work`（运行期目录，**不随包下发**，用之前要先确保目录存在——见 module.md 的坑）。
+- 日志 / 快照等运行时状态放 `bin/.work`（模块根 `Root.workDir()`，运行期目录，**不随包下发**，用之前要先确保目录存在——见 module.md 的坑）。
 - 更新日志写 `update.md` 顶部 `## latest`，规则见 `dev-docs/改之前先看.md`。
 
 ## 改动记录（改前 → 改后） {#changes}
@@ -275,7 +275,7 @@
 
 ### 2026-12-13 追加十九（修每夜构建 force 空串 + iOS 增强救砖不弹窗）
 
-1. **每夜构建 schedule 触发直接失败**：上一批（追加十八）把 nightly 的 `force` 透传给 detect-changes（boolean 入参），但 schedule 事件没有 `inputs`，`${{ inputs.force }}` 求值为空串 `''`，GitHub 在「evaluate reusable workflow inputs」阶段报 `Unexpected value ''`，detect job 根本没起来（失败 run 49074955498，3 条 annotation 全指 `nightly.yml` 第 39 行）。改后两处 `force` 都写成 `${{ inputs.force || false }}`（detect 的 with 与 build-internal 的 with 各一处），空串兜底成 false；`subject` 是 string 类型、空串合法，不动。这是纯 CI 配置，不进 `update.md`。
+1. **每夜构建 schedule 触发直接失败**：上一批（追加十八）把 nightly 的 `force` 透传给 detect-changes（boolean 入参），但 schedule 事件没有 `inputs`，`$&#123;&#123; inputs.force &#125;&#125;` 求值为空串 `''`，GitHub 在「evaluate reusable workflow inputs」阶段报 `Unexpected value ''`，detect job 根本没起来（失败 run 49074955498，3 条 annotation 全指 `nightly.yml` 第 39 行）。改后两处 `force` 都写成 `$&#123;&#123; inputs.force || false &#125;&#125;`（detect 的 with 与 build-internal 的 with 各一处），空串兜底成 false；`subject` 是 string 类型、空串合法，不动。这是纯 CI 配置，不进 `update.md`。
 2. **iOS 主题点增强救砖完全不弹窗**：`InterfaceSettingsPage` 是 early-return 结构——`if (uiStyle == iOS) { IosPage {…}; return }`，而警告 `AppDialog` 写在 return 之后（只在 miuix 执行路径上）。所以 iOS 下点开关 `askEnhance=true` 正常置位，但 dialog 那段代码因提前 return 从未被组合，表现为不弹窗、`enhanced` 不置位、重进就关、下面的「屏蔽系统救援」不收起 /「崩溃阈值」不展开。这一段排查先后误判过两次（「没补 dialog」「点外秒关」），靠应用内日志一锤定音：iOS 阶段（uiStyle=1）点开关有「回调 incoming=true」「已置 askEnhance=true」但零条「警告dialog组合」日志；切到澎湃OS（uiStyle=0）后 dialog 立刻组合、弹出、写入 `LOG_MODE=3`。改前 dialog 在 early return 之后；改后把 `AppDialog`（内部已按 uiStyle 分发）整体挪到主题分支之前组合，两条路径都会走到。开关回调恢复成与 miuix 一致的标准写法（日志证明回调本身没问题），临时诊断日志与 `AppLog` import 全部清理。
 3. **教训**：这个页面是 early-return 而不是 if/else，找「共用代码是否在某主题下执行」不能只算括号找 else，要看 return 截断了哪段。以后往这个页面加跨主题共用的 dialog / 覆盖层，一律放在主题分支之前。
 4. **验证**：`assembleDebug` BUILD SUCCESSFUL；打 debug 包交付用户实机验证 iOS 主题点增强救砖是否弹窗。`update.md` 修复段加「修复iOS增强救砖不弹窗」。
@@ -401,3 +401,31 @@
 4. **二级页右上角**：核实所有 `IosPage` 调用均未传 `actions`，二级页右上角本就无图标，故本次无可改，只改返回键。
 5. **`update.md`**：UI 改动并入既有「改进应用UI」条目，不单列。
 6. **验证**：`assembleDebug` BUILD SUCCESSFUL；待实机确认——二级页返回箭头视觉居中、一级页右上角三颗图标尺寸与 miuix 观感一致、主题入口偏移正确、按钮位置/按压未受影响。
+
+### 2026-12-13 追加三十二（移除每夜构建 nightly）
+
+> 仅 CI；App / 模块源码无改动。用户问「每次内测推送都会构建，为何每夜还在构建」——查明 nightly 是独立于 push 的 `schedule` 定时触发（每天 UTC 15:45 / 北京 23:45），与内测推送构建是两套触发、互不替代，属于多出来的那次；用户要求删除。
+
+1. **删除** `.github/workflows/nightly.yml`：每夜定时构建（含 `schedule` + `workflow_dispatch` 的 force 入口）整体移除。
+2. **保留入口**：按用户选择，保留 `build-internal.yml` 的 `workflow_call` 入口（含 `build_id` / `force` 入参）作为备用，不删逻辑——它只是失去当前唯一调用方（nightly），将来要恢复每夜构建可低成本接回。
+3. **注释同步**：把 `build-internal.yml` / `detect-changes.yml` 里指向「每夜版 nightly」的注释改成通用描述（workflow_call 备用入口、构建号所有入口共用一条单调序列、detect 唯一判定源等）；构建逻辑一行未动，仅一处日志文本「每夜版入参」→「调用方入参」。`nightly`/`每夜` 在 `.github/workflows/` 下已清零。
+4. **触发方式变化**：现在内测构建只剩 push（推 main，docs/CI 改动被 paths-ignore 挡掉）+ 手动 `workflow_dispatch` 两种；不再有每夜兜底。用户确认方案即可，无需重新打 debug 包（改动全在 CI）。
+5. **`update.md`**：未新增条目——纯 CI 配置改动，按「只改 CI 配置的提交可以不加」规范跳过。
+
+### 2026-12-13 追加三十三（官网改版：引导 + 快速开始替换使用教程）
+
+> 仅官网（VitePress）；App / 模块源码无改动。用户要清理过时内容、新增「引导」「快速开始」两页且只搭框架（内容自己填）。按约定确认：保留 docs/app.md 与 docs/module.md（项目理解文档，改前读改后同步）、保留 var.css 残留样式、清首页旧文案。
+
+1. **页面结构**：`docs/guide/index.md` 旧教程（写死 1.5.5 版本号、「懒得写了」等过时内容）整体改为「引导」页框架——9 个章节骨架（认识/准备/装模块/装应用/运行模式/音量键校验/开始测试/救砖/反馈），每节一句「待补充」占位 + HTML 注释写清该填什么。新建 `docs/quickstart.md`「快速开始」页框架（前置条件/最短流程/下一步 3 节）。沿用 `/guide/` 路径使旧链接不断。
+2. **导航**（`.vitepress/config.ts`）：nav 与 sidebar 的「使用教程」替换为「引导」+「快速开始」两项；首页 hero 第二按钮「使用教程」→「快速开始」(`/quickstart`)。
+3. **首页文案**（`docs/index.md`）：hero `text` 与三个 features 的 title/details 改为「待补充」占位（保留 SVG 图标与下载卡动态版本逻辑）。下载卡里「AGPL-3.0」与 config footer「GPL-3.0」许可证标注不一致，未擅自定，留用户决定。
+4. **构建修复**：`docs/app.md` 追加十九里 GitHub 表达式 `&#36;&#123;&#123; inputs.force &#125;&#125;` 被 VitePress 当 Vue 插值解析，SSR 渲染报 `Cannot read properties of undefined (reading 'force')`——把两处花括号转成 HTML 实体 `&#123;`/`&#125;` 后构建通过。这是历史遗留 bug（内部文档写了 GitHub 表达式），本次一并修掉。
+5. **验证**：`npm run build` BUILD SUCCESSFUL，`dist/guide/index.html` 与 `dist/quickstart.html` 均生成，导航无「使用教程」残留。未提交未推送。
+
+### 2026-12-14 批（运行时状态目录改到 bin/.work）
+
+> 改前读 `docs/module.md` 目录结构。模块端把 `scripts/.work` 收进 `bin/.work`、彻底去掉 `scripts/` 路径；App 侧跟着切状态读取路径。两端都动，详见 module.md 同批记录。
+
+1. **`Root.kt`**：`workDir()` 从 `$MODULE_DIR/scripts/.work` 改为 `$MODULE_DIR/bin/.work`，删掉无人调用的 `scriptDir()`。
+2. **`Module.kt`**：`daemonStatus()` 读 watch/action 的 pid、state、limit 全走 `Root.workDir()`，无需改调用，自动跟着切到新目录。
+3. **配套**：模块端 `install` 覆盖安装会把旧 `scripts/.work` 状态迁移过来，救砖次数不丢；详见 module.md。App 端无需额外兼容。未提交未推送。

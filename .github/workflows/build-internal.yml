@@ -10,7 +10,7 @@ name: Build Internal
 # 三个入口共用下面同一套打包逻辑：
 #   push             —— 每次推到 main 自动打（只改网站 / 文档的推送由 paths-ignore 挡掉）
 #   workflow_dispatch —— 手动补打一次，范围同样按改动自动判断
-#   workflow_call    —— 每夜版 nightly.yml 调用，兜住 push 漏掉的提交
+#   workflow_call    —— 供其它工作流复用（当前无调用方，保留入口备用）
 # 三者产出的包完全一样（同一 tag internal、同一固定下载名），App 内测通道不区分来源。
 #
 # 打哪一侧不再让人选：detect job 按这次的改动路径判断
@@ -45,7 +45,8 @@ on:
         required: false
         default: ''
   workflow_call:
-    # 每夜版从这里进来；inputs 与上面逐一对应，逻辑里统一读 inputs.* 不用改。
+    # 供其它工作流复用时从这里进来（当前无调用方，入口保留备用）；
+    # inputs 与上面逐一对应，逻辑里统一读 inputs.* 不用改。
     inputs:
       version:
         description: 'App 版本号（留空沿用仓库当前版本）'
@@ -57,14 +58,14 @@ on:
         required: false
         type: string
         default: ''
-      # 构建号由调用方（每夜版）从清单算好传进来，与手动内测共用一条单调序列。
-      # 不传时本工作流自己读清单 buildId +1（手动入口走这条）。
+      # 构建号可由调用方从清单算好传进来，与手动内测共用一条单调序列。
+      # 不传时本工作流自己读清单 buildId +1（手动 / push 入口走这条）。
       build_id:
         description: '构建号（留空则读清单 buildId +1）'
         required: false
         type: string
         default: ''
-      # 每夜版勾选 force 时透传给 detect：强制两端都打、跳过改动判断。
+      # 调用方可透传 force 给 detect：强制两端都打、跳过改动判断。
       # 不传时 detect 按源码改动正常判定。
       force:
         description: '强制两端都打（跳过改动判断）'
@@ -84,7 +85,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 判断要不要打、打哪一侧：抽成独立 reusable workflow，与每夜构建共用同一份判定。
+  # 判断要不要打、打哪一侧：抽成独立 reusable workflow，作为唯一判定源。
   # 分界点 / 严格白名单 / 构建号都在 detect-changes.yml 里算，这里只透传上下文与结果。
   detect:
     name: 判断改动范围
@@ -183,17 +184,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          # ---- 构建号：手动与每夜共用一条单调序列 ----
-          # 不用 github.run_number：那是每条工作流各自的计数器，两条流会各记各的号，
-          # 手动内测和每夜版交错时必然回退（38 → 1 → 39），模块版本名的 -debug.N 跟着退，
-          # App 比版本名时会把新每夜包当成旧包，不提示更新。
+          # ---- 构建号：所有入口共用一条单调序列 ----
+          # 不用 github.run_number：那是每条工作流各自的计数器，多条流会各记各的号，
+          # 不同入口交错时必然回退（38 → 1 → 39），模块版本名的 -debug.N 跟着退，
+          # App 比版本名时会把新包当成旧包，不提示更新。
           # 统一改成「读清单里上一次的 buildId + 1」：
-          #   手动触发 → inputs.build_id 为空 → 这里自己读 update-internal.json +1；
-          #   每夜版   → check 阶段已经算好 buildId+1 从入参传进来。
-          # 两者基准都是同一份清单，号只涨不跌。
+          #   push / 手动    → inputs.build_id 为空 → 这里自己读 update-internal.json +1；
+          #   workflow_call  → check 阶段已经算好 buildId+1 从入参传进来。
+          # 所有入口基准都是同一份清单，号只涨不跌。
           if [ -n "${IN_BUILD}" ]; then
             BUILD="${IN_BUILD}"
-            echo "构建号来自每夜版入参: ${BUILD}"
+            echo "构建号来自调用方入参: ${BUILD}"
           else
             LAST_BUILD=$(python3 -c 'import json,sys; print(json.load(open("update-internal.json")).get("buildId","0"))' 2>/dev/null || echo 0)
             BUILD=$((LAST_BUILD + 1))
@@ -733,7 +734,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # 内测包打完后镜像到 Gitee。固定 tag internal 每次删旧重建，replace 必须为 true。
-  # 每夜版 nightly.yml 复用本工作流，会自动带上这个 job（secrets: inherit 已传 token）。
+  # 被其它工作流复用时会自动带上这个 job（secrets: inherit 已传 token）。
   sync-gitee:
     name: Mirror to Gitee
     needs: build

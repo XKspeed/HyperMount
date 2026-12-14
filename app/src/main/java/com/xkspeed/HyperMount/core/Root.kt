@@ -59,10 +59,8 @@ object Root {
                 .also { logShell = it }
         }
 
-    fun scriptDir(): String = "scripts"
-
-    /** 脚本的运行时状态目录（pid、日志都在这里） */
-    fun workDir(): String = "$MODULE_DIR/scripts/.work"
+    /** 运行时的状态目录（pid、日志都在这里） */
+    fun workDir(): String = "$MODULE_DIR/bin/.work"
 
     /** 在 Application.onCreate 里调一次 必须在任何 Shell.cmd 之前  */
     fun init(context: android.content.Context) {

@@ -1098,6 +1098,9 @@ static int cmd_watch(const char *action, const char *arg) {
     if (strcmp(action, "start") == 0) {
         long sec = arg && *arg ? strtol(arg, NULL, 10) : 0;
         if (sec < 0) sec = 0;
+        /* workdir 可能还没建（新版安装不带运行时目录）：先建好，否则下面的
+           watch.limit / watch.out 都写不进去，时长丢失且诊断无输出 */
+        mkdirs(workdir);
         long wp = read_pidfile(p_watch_pid);
         if (wp > 0 && proc_alive(wp)) {
             printf(L("ok_watch_running"), i18n_num(wp));
@@ -1819,7 +1822,7 @@ int main(int argc, char **argv) {
     if (want_help) { usage(); return 0; }
 
     join(cfgdir, sizeof cfgdir, moddir, "config");
-    join(workdir, sizeof workdir, moddir, "scripts/.work");
+    join(workdir, sizeof workdir, moddir, "bin/.work");
     join(p_conf, sizeof p_conf, cfgdir, "settings.conf");
     join(p_prop, sizeof p_prop, moddir, "module.prop");
     join(p_rescue, sizeof p_rescue, moddir, "MiuiSystemUI.apk");

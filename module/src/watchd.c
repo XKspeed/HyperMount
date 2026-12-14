@@ -15,12 +15,12 @@
  * watch.state 原样恢复，App 里显示的已运行时长不会跳变。
  *
  * 对外契约和 sh 版完全一致，App 侧零改动：
- *   scripts/.work/watch.state   running/since/pid/window/count/stamps
- *   scripts/.work/watch.out     HH:MM:SS 文本
- *   scripts/.work/watch.limit   跑多久，0 = 不限
- *   scripts/.work/watch.stop    存在即收尾
- *   scripts/.work/watch.pid     主进程 pid
- *   scripts/.work/watch.guard   保护进程 pid
+ *   bin/.work/watch.state   running/since/pid/window/count/stamps
+ *   bin/.work/watch.out     HH:MM:SS 文本
+ *   bin/.work/watch.limit   跑多久，0 = 不限
+ *   bin/.work/watch.stop    存在即收尾
+ *   bin/.work/watch.pid     主进程 pid
+ *   bin/.work/watch.guard   保护进程 pid
  *   config/.self_restart        模块自己换界面那次重启的时间戳，消费即删
  *
  * 用法：
@@ -508,6 +508,21 @@ static void join(char *dst, size_t n, const char *dir, const char *name) {
     snprintf(dst, n, "%s/%s", dir, name);
 }
 
+/* 递归建目录：workdir 是 <模块根>/bin/.work，bin 是包内目录一定存在，
+   这里递归建主要是兜底。与 ctl.c/logd.c 同款。 */
+static void mkdirs(const char *p) {
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof tmp, "%s", p);
+    for (char *q = tmp + 1; *q; q++) {
+        if (*q == '/') {
+            *q = 0;
+            mkdir(tmp, 0755);
+            *q = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+}
+
 static void resolve_dirs(const char *opt, const char *argv0) {
     char exe[PATH_MAX];
     exe[0] = 0;
@@ -529,7 +544,7 @@ static void resolve_dirs(const char *opt, const char *argv0) {
         if (slash) *slash = 0; /* 模块根 */
         snprintf(moddir, sizeof moddir, "%s", tmp);
     }
-    join(workdir, sizeof workdir, moddir, "scripts/.work");
+    join(workdir, sizeof workdir, moddir, "bin/.work");
     join(cfgdir, sizeof cfgdir, moddir, "config");
 
     join(p_state, sizeof p_state, workdir, "watch.state");
@@ -706,7 +721,7 @@ int main(int argc, char **argv) {
     i18n_init(moddir);
     if (want_help) { printf("%s", L("wd_usage")); return 0; }
     load_config();
-    mkdir(workdir, 0755);
+    mkdirs(workdir);
 
     if (is_guard) {
         guard_main();

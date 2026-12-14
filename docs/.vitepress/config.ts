@@ -38,7 +38,8 @@ export default defineConfig({
 
     nav: [
       { text: "首页", link: "/" },
-      { text: "使用教程", link: "/guide/" },
+      { text: "引导", link: "/guide/" },
+      { text: "快速开始", link: "/quickstart" },
       { text: "常见问题", link: "/faq" },
       { text: "模块说明", link: "/module" },
     ],
@@ -46,7 +47,10 @@ export default defineConfig({
     sidebar: [
       {
         text: "开始",
-        items: [{ text: "使用教程", link: "/guide/" }],
+        items: [
+          { text: "引导", link: "/guide/" },
+          { text: "快速开始", link: "/quickstart" },
+        ],
       },
       {
         text: "参考",

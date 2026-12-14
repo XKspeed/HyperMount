@@ -4,7 +4,7 @@
  * 以前三处各自 fork logcat：ctl 的开机日志、actiond 的救砖日志、watchd 的
  * 每次重启 dump。同一次崩溃可能被两处同时抓，文件名还会撞在一起。
  *
- * 现在全部走这里，用 scripts/.work/logd.lock 的 flock 保证同一时刻只有
+ * 现在全部走这里，用 bin/.work/logd.lock 的 flock 保证同一时刻只有
  * 一个实例在抓；拿不到锁的低优先级请求直接退出，天然不会重复。
  *
  * 三种模式：
@@ -408,7 +408,7 @@ int main(int argc, char **argv) {
     }
 
     join(cfgdir, sizeof cfgdir, moddir, "config");
-    join(workdir, sizeof workdir, moddir, "scripts/.work");
+    join(workdir, sizeof workdir, moddir, "bin/.work");
     join(p_lock, sizeof p_lock, workdir, "logd.lock");
     join(p_preempt, sizeof p_preempt, workdir, "logd.preempt");
 

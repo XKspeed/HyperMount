@@ -29,12 +29,13 @@
 ├── config/settings.conf           运行参数（应用写的都在这）
 ├── language/                      安装时按系统语言裁剪后的文案表
 ├── bin/hm                         唯一的原生程序（守护 / 救砖 / 控制 / 打包全在里面）
+├── bin/.work/                     运行时状态（pid / 日志 / 救砖次数，不随包下发，用前必须 mkdirs）
 ├── service.sh                     开机入口（exec bin/hm ctl boot-start）
 ├── action.sh                      管理器「操作」按钮入口（exec bin/hm actiond）
 └── customize.sh                   安装入口（Magisk 要求 sh；业务转交 bin/hm install）
 ```
 
-模块端没有业务 shell：`bin/` 下只有 `hm` 一个文件，`scripts/` 只在运行期生成状态目录（含 `scripts/.work`，**不随包下发**——音量校验 `check` 异步写结果就靠它，用前必须 `mkdirs`）。
+模块端没有业务 shell、也没有 `scripts/`：`bin/` 下只有 `hm` 一个文件，运行时状态统一写进 `bin/.work/`（**不随包下发**——音量校验 `check` 异步写结果、守护 pid、救砖次数都靠它，用前必须 `mkdirs`）。覆盖安装时 `install` 会把旧 `scripts/.work` 的状态搬到 `bin/.work`，救砖次数不丢。
 
 日志默认不记录 需要先在设置页选一个日志目录
 
@@ -56,7 +57,7 @@
 - `hm_keysel.c` 提供 `hm_key_wait(wantUp, wantDown, sec, cancelFile, ...)`：实时扫 `/dev/input/event*`，**打开全部设备多路监听**，只认 `EV_KEY + value==1（按下）+ 音量键 code`，其它事件丢弃；打不开设备才回退 `fork+execl getevent`。
 - **不按 EVIOCGBIT 位图筛设备**：不同机型音量 +/− 可能落在不同 event（实测 + 在 event2 `gpio-keys`、− 在 event5 `pmic_resin`，各自位图只声明一个键），按位图筛会漏掉另一半 → 「只读到 +」。
 - `wait_evdev` 用 100ms 分片 `select` 等键（为取消响应快），`r==0` 只表示这一片没事件，必须 `continue` 按 deadline 继续等，不能 `break`（否则立刻返回「未检测到」）。
-- 校验链路：`ctl.c` 的 `probe_key` → `hm_key_wait`；App 走 `hm ctl check probe up/down`（fork 后台写 `scripts/.work/check.out`）→ 轮询 `hm ctl check result`；同步版 `hm ctl check up/down` 直接打印、不写文件。
+- 校验链路：`ctl.c` 的 `probe_key` → `hm_key_wait`；App 走 `hm ctl check probe up/down`（fork 后台写 `bin/.work/check.out`）→ 轮询 `hm ctl check result`；同步版 `hm ctl check up/down` 直接打印、不写文件。
 - 引导里已移除音量校验，设置页入口保留。
 
 ## 兼容与限制 {#compat}
@@ -110,3 +111,24 @@
 4. **四场景 host 仿真全通过**（`unshare -m` bind mount 伪造 `/system_ext`）：①全新装+系统有界面 → 返回 0、拉到系统界面、`XKspeed.apk` 已删；②全新装+系统无界面 → abort(2)、文案正确、`XKspeed.apk` 已删；③覆盖装(live 有旧界面)+系统无界面 → 返回 0、捞回内容一致；④repack 包自带真界面 → 返回 0、原样保留不被覆盖。仿真用 `/tmp/hmtest/hm_install_sim`，测后清理 `/data/adb/modules/systemui_mount`。
 5. **arm64 编译**：`build-bin.sh` 用 NDK 29 API21 编出 `bin/hm`（94872 字节）成功。
 6. **模块日志**：`## latest` 更改段加「全新安装自动挂载系统界面」。
+
+### 2026-12-14 批（修复全局常驻救砖起不来：单层 mkdir 建不出 scripts/.work）
+
+> 改前读 `docs/module.md` 单 ELF 角色分发与 watch 状态机制。用户反馈 App 开全局常驻救砖提示「常驻救砖未能启动」，判断与之前音量键「没有目录导致失败」同源。仅模块端。
+
+1. **根因**：全局守护的工作目录是 `<模块根>/scripts/.work`。`ctl.c`（音量键/日志）、`logd.c`、`actiond.c` 都用递归 `mkdirs(workdir)` 建它，唯独 `watchd.c` 用单层 `mkdir(workdir, 0755)`（`watchd.c:709`）。新版安装机制（`step_drop_legacy` 删掉 `scripts/webctl.sh` 等旧脚本）后，全新装 / 热同步可能没有 `scripts/` 父目录，单层 mkdir 因父目录不存在返回 ENOENT → `write_pid_file(watch.pid)` 失败 → 守护起不来 → `ctl watch start` 等 3 秒拿不到 pid → 返回 `fail_watch_start` → App 显示「常驻救砖没能启动」。有时能用有时不能用，取决于 `scripts/` 是否被别的操作顺带建出来。
+2. **修复**：`watchd.c` 新增与 `ctl.c`/`logd.c` 同款的递归 `mkdirs()`，`main()` 里 `mkdir(workdir,0755)` → `mkdirs(workdir)`；guard 与主进程共用入口，一并覆盖。`ctl.c` 的 `cmd_watch start` 开头也补 `mkdirs(workdir)`，保证 `watch.limit`（用户设的时长）与 `watch.out`（诊断）写得进去——否则时长会丢、失败无诊断输出。
+3. **重新编译**：`build-bin.sh` 用 NDK 29 API21 编出 `bin/hm`（94872 → 94968 字节）。
+4. **模块日志**：`## latest` 修复段加「修复全局常驻救砖无法开启」。
+5. **待实机验证**：全新装 / 覆盖装后 App 开全局常驻救砖不再报 fail、守护正常起、时长生效；二级页与 miuix 一致。App 端未改。未提交未推送。
+
+### 2026-12-14 批（运行时目录 scripts/.work 收进 bin/.work，去掉 scripts）
+
+> 改前读 `docs/module.md` 目录结构与状态机制。用户嫌 `scripts/` 这个空壳路径多余（包里早无实体目录，只剩路径前缀），要求临时文件并入 `bin/`、结构简洁。按确认：用 `bin/.work` 隐藏目录 + 覆盖安装时迁移旧状态（救砖次数不丢）。两端都动。
+
+1. **模块端路径**：`watchd.c` / `actiond.c` / `ctl.c` / `logd.c` 的 `workdir` 由 `join(..., "scripts/.work")` 统一改为 `"bin/.work"`（含注释）；`bin` 是包内目录必存在，`mkdirs` 兜底。
+2. **安装迁移**：`install.c` 新增 `step_migrate_workdir()`，覆盖安装时把 `live/scripts/.work/*` 原子 `rename` 到 `live/bin/.work/`（同名不覆盖），再 `rmdir` 掉空的旧 `.work` 与 `scripts` 目录——老用户救砖次数 / 时长 / 日志不丢；全新装与已迁移则无旧目录直接跳过。调用挂在 `install_main` 的 `step_hotsync()` 之后。`step_hotsync` 删掉无意义的 `sync_dir("scripts")`。
+3. **App 端路径**：`Root.kt` 的 `workDir()` 从 `$MODULE_DIR/scripts/.work` 改为 `$MODULE_DIR/bin/.work`，顺手删掉无人调用的 `scriptDir()`。`Module.kt` 的 `daemonStatus()` 读 watch/action pid、state、limit 全走 `Root.workDir()`，自动跟着切。
+4. **文档**：`docs/module.md` 目录树加 `bin/.work/`、去掉「有 scripts」的说法、校验链路路径更新；`docs/app.md` 临时文件说明同步为 `bin/.work`。历史改动记录中的 `scripts/.work` 是史实，不改。
+5. **模块日志**：`## latest` 更改段加「统一运行时状态目录」。
+6. **待实机验证**：新装守护正常起；覆盖装老用户救砖次数沿用；App 状态读取正常。未提交未推送。

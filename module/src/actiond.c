@@ -907,7 +907,7 @@ static void finish(const char *status, int code) {
     exit(code);
 }
 
-/* 守护在跑吗（读 scripts/.work/watch.pid） */
+/* 守护在跑吗（读 bin/.work/watch.pid） */
 static int watch_running(void) {
     long p = read_num(p_watchpid);
     if (p <= 0) return 0;
@@ -971,7 +971,7 @@ int main(int argc, char **argv) {
     }
 
     join(cfgdir, sizeof cfgdir, moddir, "config");
-    join(workdir, sizeof workdir, moddir, "scripts/.work");
+    join(workdir, sizeof workdir, moddir, "bin/.work");
     join(p_conf, sizeof p_conf, cfgdir, "settings.conf");
     join(p_prop, sizeof p_prop, moddir, "module.prop");
     join(p_selfmark, sizeof p_selfmark, cfgdir, ".self_restart");
