@@ -57,7 +57,6 @@ import com.xkspeed.HyperMount.ui.components.SliderInputPreference
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -678,10 +677,6 @@ fun InterfaceSettingsPage(
                                 valueRange = WATCH_MIN_MIN..WATCH_UNLIMITED_MIN,
                                 steps = 0,
                                 valueText = watchLabel(durationMin),
-                                showKeyPoints = true,
-                                keyPoints = WATCH_NODES,
-                                hapticEffect = SliderDefaults.SliderHapticEffect.Step,
-                                inputEnabled = false,
                             )
                             SliderInputPreference(
                                 title = t("监控范围", "Monitor range"),

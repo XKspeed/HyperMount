@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
  * 主页右上角三点进来。抓取包名固定抓界面进程，不让人改：
  * 组件跑在 SystemUI 进程里，换个包名只会抓不到东西。
  *
- * 可调项：抓取时长（5~60 秒）、日志大小判定（1~10 KB），均下一轮生效。
+ * 可调项：抓取时长（5~60 秒）、日志阈值（1~10 KB），均下一轮生效。
  */
 @Composable
 fun ConfigPage(onBack: () -> Unit) {
@@ -39,7 +39,6 @@ fun ConfigPage(onBack: () -> Unit) {
                 IosGroup(title = t("抓取", "Capture")) {
                     IosSliderRow(
                         title = t("抓取时长", "Capture time"),
-                        summary = t("装完 2 秒后开始算 下一轮生效", "Counts from 2 s after install; applies to the next run"),
                         value = LogConfig.seconds.toFloat(),
                         onValueChange = { LogConfig.seconds = it.roundToInt() },
                         onValueChangeFinished = { LogConfig.save(context) },
@@ -49,8 +48,7 @@ fun ConfigPage(onBack: () -> Unit) {
                         showTopSeparator = false,
                     )
                     IosSliderRow(
-                        title = t("日志大小判定", "Log size limit"),
-                        summary = t("crash 日志超过这个大小也算崩", "Crash logs past this size count as a crash too"),
+                        title = t("日志阈值", "Log threshold"),
                         value = LogConfig.sizeLimitKb.toFloat(),
                         onValueChange = { LogConfig.sizeLimitKb = it.roundToInt() },
                         onValueChangeFinished = { LogConfig.save(context) },
@@ -75,7 +73,6 @@ fun ConfigPage(onBack: () -> Unit) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     SliderInputPreference(
                         title = t("抓取时长", "Capture time"),
-                        summary = t("装完 2 秒后开始算 下一轮生效", "Counts from 2 s after install; applies to the next run"),
                         value = LogConfig.seconds.toFloat(),
                         defaultValue = Logcat.DEFAULT_SECONDS.toFloat(),
                         onValueChange = { LogConfig.seconds = it.roundToInt() },
@@ -87,8 +84,7 @@ fun ConfigPage(onBack: () -> Unit) {
                         insideMargin = PaddingValues(horizontal = 0.dp, vertical = 14.dp),
                     )
                     SliderInputPreference(
-                        title = t("日志大小判定", "Log size limit"),
-                        summary = t("crash 日志超过这个大小也算崩", "Crash logs past this size count as a crash too"),
+                        title = t("日志阈值", "Log threshold"),
                         value = LogConfig.sizeLimitKb.toFloat(),
                         defaultValue = Logcat.DEFAULT_SIZE_KB.toFloat(),
                         onValueChange = { LogConfig.sizeLimitKb = it.roundToInt() },

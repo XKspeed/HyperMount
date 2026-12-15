@@ -394,7 +394,6 @@ fun UiSettingsPage(onBack: () -> Unit) {
                         IosRow(
                             title = t("主题色", "Accent color"),
                             onClick = { showAccentPicker = true },
-                            showTopSeparator = false,
                             trailing = {
                                 Box(
                                     Modifier

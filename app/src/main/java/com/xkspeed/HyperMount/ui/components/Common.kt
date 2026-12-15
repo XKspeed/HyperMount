@@ -2,6 +2,7 @@ package com.xkspeed.HyperMount.ui.components
 
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -82,25 +83,15 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.xkspeed.HyperMount.ui.util.g2RectPath
 import com.xkspeed.HyperMount.ui.util.g2Shape
 import com.xkspeed.HyperMount.ui.util.g2Capsule
+import com.xkspeed.HyperMount.ui.util.pageBackgroundColor
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import com.xkspeed.HyperMount.ui.util.symbolPainter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import com.xkspeed.HyperMount.ui.component.LocalGlassBackdrop
 import com.xkspeed.HyperMount.ui.ios.KyantBackdropAdapter
-import com.xkspeed.HyperMount.ui.component.LocalPageBackdrop
-import com.xkspeed.HyperMount.ui.component.OverlayEntry
-import com.xkspeed.HyperMount.ui.component.OverlayHost
-import com.xkspeed.HyperMount.ui.component.glass.ScrimBackdrop
-import com.xkspeed.HyperMount.ui.component.glass.glassBlurScale
 import com.xkspeed.HyperMount.ui.util.isInDarkTheme
-import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
-import top.yukonga.miuix.kmp.glass.GlassDialogDefaults
-import top.yukonga.miuix.kmp.glass.glassPanel
-import top.yukonga.miuix.kmp.material.GlassShape
 
 /**
  * 分组卡片
@@ -304,11 +295,11 @@ fun StatusDot(color: androidx.compose.ui.graphics.Color, size: Int = 9) {
 }
 
 /**
- * Miuix 风格对话框（根层玻璃）
+ * Miuix 风格对话框：直接复用 miuix 官方 [GlassDialog]。
  *
- * 和 [com.xkspeed.HyperMount.ui.component.GlassSheet] 一样走 [OverlayHost]：只有回到页面根层，
- * 才能采到页面 backdrop、做出与 miuix GlassDialog 同一套的玻璃
- * （60dp 模糊 + 0.72 表面 + bloom 描边）。
+ * 官方组件自带材质 / scrim / 预测性返回 / 手机贴底动画（平板才居中），
+ * 由 MainActivity 的透明 Scaffold 提供 MiuixPopupHost 渲染。
+ * 按钮行仍用我们自己的 [TextButton]（保留 role 配色），不换官方按钮。
  */
 @Composable
 fun MiuixDialog(
@@ -321,157 +312,44 @@ fun MiuixDialog(
     dismissOnClickOutside: Boolean = true,
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
-    val entry = remember { OverlayEntry() }
-    // 页面里调用时用页面的采样层；App 根层调用（无 root 提示）退回最近登记的那份
-    val pageBackdrop = LocalPageBackdrop.current ?: OverlayHost.backdrop
-    // 对话框材质改走 miuix 官方 glass，用页面级 miuix 采样层
     val glassBackdrop = LocalGlassBackdrop.current
-
-    DisposableEffect(Unit) {
-        onDispose { if (OverlayHost.dialog === entry) OverlayHost.dialog = null }
-    }
-
-    SideEffect {
-        if (visible) {
-            OverlayHost.dialog = entry
-            entry.update {
-                DialogWindow(
-                    title = title,
-                    message = message,
-                    buttons = buttons,
-                    backdrop = pageBackdrop,
-                    glassBackdrop = glassBackdrop,
-                    dismissOnBackPress = dismissOnBackPress,
-                    dismissOnClickOutside = dismissOnClickOutside,
-                    onDismiss = onDismiss,
-                    content = content,
-                )
-            }
-        } else if (OverlayHost.dialog === entry) {
-            OverlayHost.dialog = null
-        }
-    }
-}
-
-@Composable
-private fun DialogWindow(
-    title: String,
-    message: String?,
-    buttons: List<AppDialogButton>,
-    backdrop: Backdrop?,
-    glassBackdrop: MiuixBackdrop?,
-    dismissOnBackPress: Boolean,
-    dismissOnClickOutside: Boolean,
-    onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    BackHandler(enabled = dismissOnBackPress) { onDismiss() }
-
-    val isLight = !isInDarkTheme()
-    val shape = remember { g2Shape(28.dp) }
-    val surfaceColor =
-        if (isLight) Color.White.copy(alpha = 0.72f) else Color(0xFF1C1C1E).copy(alpha = 0.72f)
-
-    // 官方玻璃材质：与真 GlassDialog 同一套 material/stroke/shape
-    val glassShape = remember { GlassShape(28.dp) }
-    val dialogMaterial = GlassDialogDefaults.material().let {
-        it.copy(blurRadius = (it.blurRadius.value * glassBlurScale).dp)
-    }
-    val dialogStroke = GlassDialogDefaults.stroke()
-    val dialogFallback = remember(surfaceColor) {
-        Modifier.clip(glassShape).background(surfaceColor)
-    }
-    // 与官方 glassDialogSurface 一致：采样前先叠一层窗口遮罩色再模糊，
-    // 透出来的底色才和外面那层 20% 黑一致（不叠的话玻璃偏亮、像没采样）
-    val effectiveBackdrop = remember(glassBackdrop) {
-        glassBackdrop?.let { ScrimBackdrop(it, Color(0x33000000)) }
-    }
-
-    // 底部弹窗：从屏幕下方滑入淡入，跟 miuix GlassBottomSheet 观感一致
-    val appear = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, tween(220)) }
-    val density = LocalDensity.current
-    val slidePx = with(density) { 48.dp.toPx() }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = appear.value }
-            .background(Color.Black.copy(alpha = 0.2f))
-            .clickable(
-                enabled = dismissOnClickOutside,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            ),
-        // 贴底：澎湃 OS 的对话框从底部弹出，不是居中的卡片
-        contentAlignment = Alignment.BottomCenter,
+    // 官方没有分开的「点外 / 返回」开关；两者都允许时才传真实 onDismiss，
+    // 否则传空 lambda——点外/返回不再关闭对话框（增强救砖警告那种必须二选一的场景）。
+    val canDismiss = dismissOnBackPress && dismissOnClickOutside
+    val noDismiss: () -> Unit = {}
+    top.yukonga.miuix.kmp.glass.GlassDialog(
+        show = visible,
+        onDismissRequest = if (canDismiss) onDismiss else noDismiss,
+        backdrop = glassBackdrop,
+        title = title,
+        summary = message,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                // 左右留边距、底部避让手势条；贴底后按钮不会被导航条挡住
-                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp)
-                .navigationBarsPadding()
-                .graphicsLayer {
-                    translationY = (1f - appear.value) * slidePx
-                }
-                // 官方玻璃材质：与真 GlassDialog 同一套；glassPanel 自带阴影与实色 fallback
-                .then(
-                    Modifier.glassPanel(
-                        backdrop = effectiveBackdrop,
-                        shape = glassShape,
-                        material = dialogMaterial,
-                        stroke = dialogStroke,
-                        shading = false,
-                        fallback = dialogFallback,
-                    )
-                )
-                .clip(shape)
-                // 吃掉点击，别穿透到遮罩
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-        ) {
-            Column {
-                Text(title, style = MiuixTheme.textStyles.title2, fontWeight = FontWeight.SemiBold)
-                if (message != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        message,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        style = MiuixTheme.textStyles.subtitle,
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                content()
-                if (buttons.isNotEmpty()) {
-                    Spacer(Modifier.height(20.dp))
-                    Row(Modifier.fillMaxWidth()) {
-                        buttons.forEachIndexed { index, button ->
-                            if (index > 0) Spacer(Modifier.width(12.dp))
-                            TextButton(
-                                text = button.label,
-                                onClick = button.onClick,
-                                enabled = button.enabled,
-                                modifier = Modifier.weight(1f),
-                                // miuix 习惯：只有「取消」用次级色，其余（含删除）都是主色按钮
-                                colors = if (button.role == AppDialogRole.Cancel) {
-                                    ButtonDefaults.textButtonColors()
-                                } else {
-                                    ButtonDefaults.textButtonColorsPrimary()
-                                },
-                            )
-                        }
+        Column {
+            content()
+            if (buttons.isNotEmpty()) {
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    buttons.forEachIndexed { index, button ->
+                        if (index > 0) Spacer(Modifier.width(12.dp))
+                        TextButton(
+                            text = button.label,
+                            onClick = button.onClick,
+                            enabled = button.enabled,
+                            modifier = Modifier.weight(1f),
+                            // miuix 习惯：只有「取消」用次级色，其余（含删除）都是主色按钮
+                            colors = if (button.role == AppDialogRole.Cancel) {
+                                ButtonDefaults.textButtonColors()
+                            } else {
+                                ButtonDefaults.textButtonColorsPrimary()
+                            },
+                        )
                     }
                 }
             }
         }
     }
 }
+
 
 @Composable
 fun DialogActions(
@@ -549,26 +427,54 @@ fun BoxScope.BottomActions(
             label = "actionBlur",
         ) { state -> if (state == EnterExitState.Visible) 0.dp else ActionBlurRadius }
 
-        Row(
+        // 标准底栏下操作卡是 surfaceContainer 实心卡片，和列表里的卡片同一套料，
+        // 内容拖到它旁边时分不清是列表卡片还是“开始测试”。照缓存页删除条的做法，
+        // 在卡片底下垫一层「透明→页面背景」的渐变，把滚上来的内容压进背景。
+        // 液态胶囊底栏/iOS 主题走的是玻璃胶囊，和列表卡片材质不同，不需要遮罩。
+        val standardBar = ThemeState.uiStyle != ThemeState.UI_STYLE_IOS && !UiConfigState.iosBottomBar
+        Column(
             modifier = Modifier
-                // 宽度与底栏一致（93%） 左右边缘对齐
-                .fillMaxWidth(0.93f)
+                .fillMaxWidth()
                 // 底栏顶边已含系统导航条，这里只需再让开底栏本身
-                .padding(bottom = bottomBarTopOffset() + BottomActionBarGap)
-                .blur(blurRadius, BlurredEdgeTreatment.Unbounded),
+                .padding(bottom = bottomBarTopOffset() + BottomActionBarGap),
         ) {
-            ActionCard(
-                backdrop = if (glass) backdrop else null,
-                label = when {
-                    busy -> t("启动中…", "Starting…")
-                    running -> t("停止", "Stop")
-                    else -> t("开始测试", "Start test")
-                },
-                enabled = !busy,
-                tone = if (running) ActionTone.Danger else ActionTone.Accent,
-                onClick = if (running) onStop else onStart,
-                modifier = Modifier.weight(1f),
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (standardBar) {
+                            Modifier.background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, pageBackgroundColor()),
+                                ),
+                            )
+                        } else Modifier,
+                    )
+                    // 渐变从卡片上方一段开始，给内容一个渐隐过渡
+                    .padding(top = if (standardBar) 20.dp else 0.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        // 宽度与底栏一致（93%） 左右边缘对齐
+                        // 外层渐变 Box 是 fillMaxWidth 铺整宽以遮住内容卡，Row 要自己居中
+                        .fillMaxWidth(0.93f)
+                        .align(Alignment.Center)
+                        .blur(blurRadius, BlurredEdgeTreatment.Unbounded),
+                ) {
+                    ActionCard(
+                        backdrop = if (glass) backdrop else null,
+                        label = when {
+                            busy -> t("启动中…", "Starting…")
+                            running -> t("停止", "Stop")
+                            else -> t("开始测试", "Start test")
+                        },
+                        enabled = !busy,
+                        tone = if (running) ActionTone.Danger else ActionTone.Accent,
+                        onClick = if (running) onStop else onStart,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }

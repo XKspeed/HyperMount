@@ -19,6 +19,9 @@ hero:
     - theme: alt
       text: GitHub
       link: https://github.com/XKspeed/HyperMount
+    - theme: alt
+      text: Gitee
+      link: https://gitee.com/xzj3212/HyperMount
 
 # 待补充：三张卡片各写一项核心能力（标题 + 一句话），图标按需要替换
 features:
@@ -60,7 +63,7 @@ features:
     </div>
     <div class="dl-actions">
       <a class="VPButton medium brand" data-module-download href="https://github.com/XKspeed/HyperMount/releases/latest">下载模块 zip</a>
-      <a class="VPButton medium alt" data-module-mirror href="https://gh-proxy.com/https://github.com/XKspeed/HyperMount/releases/latest">走镜像下载</a>
+      <a class="VPButton medium alt" data-module-mirror href="https://gitee.com/xzj3212/HyperMount/releases">走镜像下载</a>
     </div>
   </div>
 
@@ -75,7 +78,7 @@ features:
     </div>
     <div class="dl-actions">
       <a class="VPButton medium brand" data-download href="https://github.com/XKspeed/HyperMount/releases/latest">下载 APK</a>
-      <a class="VPButton medium alt" data-mirror href="https://gh-proxy.com/https://github.com/XKspeed/HyperMount/releases/latest">走镜像下载</a>
+      <a class="VPButton medium alt" data-mirror href="https://gitee.com/xzj3212/HyperMount/releases">走镜像下载</a>
     </div>
   </div>
 </section>

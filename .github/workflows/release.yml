@@ -713,10 +713,10 @@ jobs:
           path: module/dist/*.zip
 
   # 正式版发完后镜像到 Gitee：tag 唯一，不需要删旧 release
+  # 正式版每次发版强制同步到 Gitee：国内下载源依赖这条链路，不再受仓库变量开关控制。
   sync-gitee:
     name: Mirror to Gitee
     needs: release
-    if: ${{ vars.GITEE_ENABLED == 'true' }}
     uses: ./.github/workflows/sync-gitee.yml
     with:
       tag: ${{ needs.release.outputs.tag }}

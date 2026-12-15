@@ -470,3 +470,50 @@
 
 1. **`InterfaceSettingsPage.kt` miuix**：常驻状态段在外层 `AnimatedVisibility` 内、`SectionCard` 外补一层 `Column`，首行放 `SmallTitle(t("全局常驻救砖", "Always-on rescue"))`——标题回到卡片上方，与 iOS 分支一致。括号深度已脚本核对平衡，`SmallTitle` import 本就在。
 2. **更新日志**：纯 UI 补漏，并入已有「改进应用UI」，不新增条目。未提交未推送。
+
+### 2026-12-15 批六（守护时长滑条回归一般滑条）
+
+> 改前读 `docs/app.md`、`InterfaceSettingsPage.kt` 双实现守护时长段、`SliderInput.kt` 的 `SliderInputPreference`（21 参数）、`ios/IosPage.kt` 的 `IosSliderRow`。背景：探讨双 UI 自动适配的统一封装方案时发现，`SliderInputPreference` 大部分专属参数（showKeyPoints/keyPoints/hapticEffect/inputEnabled）只被守护时长一条用到，是统一封装的主要障碍。用户决定把 miuix 守护时长也整成与配置页一般滑条同形态。仅 App 端 UI。
+
+1. **`InterfaceSettingsPage.kt` miuix 守护时长**：删 `showKeyPoints` / `keyPoints = WATCH_NODES` / `hapticEffect = Step` / `inputEnabled = false` 四个参数——刻度点绘制、Step 震动、关点击输入全部去掉，变成与 `ConfigPage` 两条一般滑条同形态（点击可弹输入框手输）。`snapWatch` 吸附（在 `onValueChange` 里）和 `WATCH_NODES`（`snapWatch` 内部仍用）保留，最右「无限制」档位不变——与 iOS 侧守护时长行为对齐（iOS 的 `IosSliderRow` 本就只拖不画刻度、但吸附走同一个 `snapWatch`）。`SliderDefaults` import 随 hapticEffect 删除一并清理。
+2. **统一封装探索结论（未落地）**：确认两条路线——严格数据驱动 DSL 无法表达主题特有的行为差异（分割线只在 iOS、滑条点击输入只在 miuix）与状态联动，否决；组件级 `AdaptiveRow` 封装可行但需胖签名，收益有限（全项目仅 7 处滑条调用）。本次先把特殊滑条抹平，后续若要统一封装阻力已大幅降低。**本次未写任何封装代码。**
+3. **更新日志**：纯 UI 微调，并入已有「改进应用UI」，不新增条目。未提交未推送。
+
+### 2026-12-15 批七（面板顶部按钮改官方插槽 + iOS 全屏搜索）
+
+> 改前读 `docs/app.md`、`GlassSheet.kt`（miuix/iOS 双分支）、`SnapshotSheet.kt`、`RescuePickSheet.kt`、`SheetHeader.kt`（自绘 `GlassSheetHeader`）、`ios/IosSheetHeader.kt`、`LiquidTopBarButton.kt`，以及本地 miuix 源码 `GlassBottomSheet.kt`（官方 `startAction`/`endAction` 仅包一层 `LocalGlassHeaderContext`、不套官方材质）与 Glasmio 源码 `GlasmioFloatingSearch.kt`（全屏包裹式、搜索框贴底、空 query 时只显示工具栏）。用户诉求：「插销也改成官方插销」= 官方 bottomSheet 左上/右上两个 button 位换成我们的自绘圆钮。仅 App 端 UI。
+
+1. **`GlassSheet.kt`**：`GlassSheet` 新增 `leadingAction`/`trailingAction` 两个 `@Composable` 插槽参数。miuix 分支把它们传给官方 `GlassBottomSheet(startAction=, endAction=)`，官方 header 显示；`title` 走官方、`headerBottomContent` 自绘整行仅在两个插槽都没传时兜底（老调用方 `UiSettingsPage`/`McpPage` 不受影响）。iOS 分支不动。
+2. **`SnapshotSheet.kt` / `RescuePickSheet.kt` miuix**：原自绘 `GlassSheetHeader`（含搜索胶囊、长按转叉、滚动玻璃）整块删掉，改用官方插槽 + 我们自己的 `LiquidTopBarButton`——快照页左上加号（多选态旋转 45° 变叉）/右上关闭，救砖选择页只有右上关闭。进多选靠列表项 `onLongClick`（本就在），miuix 侧搜索入口收掉。`samplingTick = LocalSheetScrollOffset.current` 保持滚动重采样。
+3. **`ios/IosSheetHeader.kt`**：新增 `onSearch`（左上加号旁加一颗搜索钮，用官方 `GlasmioSheetToolbarButton` + `MiuixIcons.Symbol.Search`）、`iconScale`（图标长宽倍率）两个参数；navigation 改 `Row` 容纳两颗钮；关闭仍在右上。
+4. **`SnapshotSheet.kt` iOS**：`IosSheetHeader` 传 `onSearch = { searching = true }`、`iconScale = 1.5f`（图标放大 1.5 倍）。新增全屏浮动搜索——函数末尾在全屏透明 `Dialog`（`usePlatformDefaultWidth=false`）里调官方 `GlasmioFloatingSearch`，`backdrop = IosBlurBackdrop.current`（App 根部统一注入的跨窗口采样层）、`handleBack = true`、content 空、results 画筛选后的 `SnapshotRow`（点一条进详情）。搜索框从底部浮起、输入即出结果。
+5. **运行时风险静态复查**：子代理逐项确认 Glasmio 各 CompositionLocal 有默认值、backdrop 显式传值绕开 error、miuix 插槽不套第二层玻璃、provide 链完整——四项均安全，无必然崩溃点。空 query 下除搜索框外无落地内容是官方组件设计。
+6. **更新日志**：新增全屏搜索写一条「新增快照全屏搜索」；面板按钮改官方插槽与图标放大属 UI，并入已有「改进应用UI」。未提交未推送。
+
+### 2026-12-15 批八（缓存页删除条钉底 + iOS 去冗余上限行）
+
+> 改前读 `docs/app.md`、`CachePage.kt`、`IosPage.kt`（`overlay` 槽传的是 Glasmio `Backdrop`）、`components/Common.kt`（`BottomActions` / `GlasmioButton` 用法与 destructive 取色）、`KyantBackdropAdapter.kt`。用户诉求：勾选缓存项后删除条「飘到天上」、文案只见「删除」无数量；iOS 下删除条在页面最下方不悬浮、「占用」组里的「上限」行多余（下拉栏已显示当前档位）。仅 App 端 UI。
+
+1. **`CachePage.kt` miuix**：`MiuixDeleteBar` 缺钉底对齐，`overlay` 调用处补 `Modifier.align(Alignment.BottomCenter)`（函数新增 `modifier` 参数传给 `AnimatedVisibility`），从顶部改钉页面底部；文案按用户确认从 `删除 N 项 / Delete N` 简化为 `删除 / Delete`。
+2. **`CachePage.kt` iOS**：`IosPage` 接 `overlay` 槽，新增 `IosDeleteBar`（BoxScope 内 `align(BottomCenter)` + 距底导航条 16dp），勾选后从底部升起——删除入口从列表末尾 `IosGroup/IosRow` 移出，改用 `GlasmioButton`(Large) + `colors.destructive` 玻璃胶囊，与底栏同料；`overlay` 传下来的 Glasmio `Backdrop` 直接喂按钮（IosPage 的 overlay 是 glasmio 类型，不经 `KyantBackdropAdapter`）。
+3. **`CachePage.kt` iOS**：删掉「占用」组里的 `IosRow(上限)`——`IosMenuRow(缓存上限)` 自身已回显当前档位，静态行冗余；列表末尾勾选时补 `Spacer(72.dp)` 给悬浮条让位。
+4. **更新日志**：纯 UI 改动并入 `update.md` 已有的「改进应用UI」，不新增条目。未提交未推送。
+
+### 2026-12-16 批九（iOS 主题色分隔线 + 标准底栏操作条遮罩）
+
+> 改前读 `docs/app.md`、`UiSettingsPage.kt`（iOS 主题设置组）、`components/Common.kt`（`BottomActions` / `ActionCard` 三分支材质）、`CachePage.kt`（`MiuixDeleteBar` 渐变遮罩做法）、`BottomBarMetrics.kt`（`bottomBarTopOffset`）。用户诉求：iOS 下「主题模式」和「主题色」中间的分隔线被吃掉；标准底栏下界面页/组件页的「开始测试」是卡片式，列表内容拖到它旁边时分不清是列表卡还是操作卡，要求照缓存页处理。仅 App 端 UI。
+
+1. **`UiSettingsPage.kt` iOS**：「主题色」`IosRow` 原先写了 `showTopSeparator = false`，把它和上方「主题模式」之间的分隔线去掉了——删掉该参数恢复默认（画线）。该行包在 `AnimatedVisibility` 里、隐藏时靠下方「莫奈取色」的默认 separator 兜底，恢复后不重复画线。
+2. **`components/Common.kt` `BottomActions`**：标准底栏（`ThemeState.uiStyle != IOS && !UiConfigState.iosBottomBar`，即操作卡走 `surfaceContainer` 实心卡的分支）下，给操作卡外层垫一层 `Brush.verticalGradient(Transparent → pageBackgroundColor())` 遮罩 + 上方 20dp 渐变段，把滚上来的列表卡片压进背景，和缓存页删除条同一套做法。骨架改为 `Column(让开底栏) → Box(渐变背景, top 20dp) → Row(93%, blur) → ActionCard`；液态胶囊底栏与 iOS 主题走玻璃胶囊、材质与列表卡不同，不加遮罩（`standardBar=false` 时渐变与 top padding 均不生效）。`blur` 仍只作用于内层 Row，不糊到遮罩。
+3. **批内回归修复**：上一步套了全宽渐变 Box 后 Row 默认靠左上，导致操作卡不居中——给 Row 补 `align(Alignment.Center)`（BoxScope 内水平+垂直居中），渐变仍铺满整宽遮内容卡、卡片本体保持居中。属本版自造自修，`update.md` 不记。
+4. **更新日志**：纯 UI 改动并入 `update.md` 已有的「改进应用UI」，不新增条目。未提交未推送。
+
+### 2026-12-16 批十（官网镜像改 Gitee 国内源 + 正式版强制同步）
+
+> 改前读 `docs/app.md`、`docs/.vitepress/theme/index.ts`（下载链接注入）、`docs/index.md`（hero actions + 下载卡）、`.github/workflows/sync-gitee.yml`（同步脚本全文）、`.github/workflows/release.yml`、`core/Mirrors.kt`（GitHub→Gitee 映射规则）。用户诉求：官网「走镜像下载」改国内源 Gitee、首页顶部像 GitHub 那样加 Gitee 入口、发布版也同步到 Gitee；但本轮不同步当前资产，等下次发正式版自动同步。
+
+0. **动手前验证（用户硬性要求）**：线上 GitHub Pages 的 `update.json` 可达，当前正式版 `v1.5.0-hotfix1` 的 `url`/`moduleUrl` 仍指 GitHub；实测 Gitee 上 `v1.5.0-hotfix1` 两资产 **404**，Gitee 仓库只有 `internal` 一个 release（tags 仅 `internal/netdisk-*/probe`）。结论：Gitee 下载链路本身通（内测 apk HTTP 200），但**正式版资产从未同步**——根因是 `release.yml` 的 `if: vars.GITEE_ENABLED == 'true'` 开关未开，正式版从没走过 `sync-gitee`。评估 `sync-gitee.yml` 脚本本身可靠（复用 release + 按名覆盖附件 + 模块按 sha256 自愈掉队 + 1200s 超时重试 + 资产没传上去 exit 1 硬失败），历史上多次 bug 均已修，只差开关。用户提供 Gitee token（xzj3212，已验证有效）但未用于本轮写操作。
+1. **`theme/index.ts`**：删掉 gh-proxy/ghproxy/ghfast 代理池 `MIRRORS`，新增 `toGitee(url)`——按 App `Mirrors.kt` 同形映射把 `github.com/XKspeed/HyperMount/` 换成 `gitee.com/xzj3212/HyperMount/`，非本项目地址原样返回。`data-mirror`/`data-module-mirror` 的 href 从 `MIRRORS[0]+url` 改为 `toGitee(url)`；主下载按钮 `data-download`/`data-module-download` 保持 GitHub 直链不动。
+2. **`docs/index.md`**：hero actions 在 GitHub 后新增 `Gitee` 按钮（`https://gitee.com/xzj3212/HyperMount`）；两张下载卡的镜像按钮兜底 href 从 gh-proxy 改成 `https://gitee.com/xzj3212/HyperMount/releases`（JS 未执行时不指向代理）。
+3. **`.github/workflows/release.yml`**：`sync-gitee` job 去掉 `if: vars.GITEE_ENABLED == 'true'`，正式版每次发版强制同步 Gitee，不依赖仓库变量开关。YAML 校验通过（`sync-gitee` job 已无 `if`）。
+4. **过渡期说明**：当前 `update.json` 仍是 GitHub 直链，映射出的 Gitee 正式版直链在下次发版同步前为 404；按用户选择本轮不手动传资产，等下次正式版发布自动同步后生效。官网本地 `pnpm build` 通过，dist 未交付（CI 用 DOCS_BASE 重建）。未提交未推送。

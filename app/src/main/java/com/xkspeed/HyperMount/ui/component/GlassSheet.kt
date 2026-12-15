@@ -73,6 +73,12 @@ fun GlassSheet(
     header: (@Composable () -> Unit)? = null,
     /** iOS 风格的标题行；不传时 iOS 下用官方标题（只有一行文字） */
     iosHeader: (@Composable () -> Unit)? = null,
+    /**
+     * miuix 顶部左右两颗按钮，塞进官方 GlassBottomSheet 的 startAction/endAction 插槽。
+     * 用我们自己的液态玻璃圆钮渲染（对标 iOS 的 IosSheetHeader），只在 miuix 下生效。
+     */
+    leadingAction: (@Composable () -> Unit)? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     scrollResetKey: Any? = null,
     bottomBar: (@Composable () -> Unit)? = null,
@@ -116,10 +122,15 @@ fun GlassSheet(
             backdrop = pageBackdrop,
             progressiveBlur = true,
             scrollOffset = { scrollState.value.toFloat() },
-            // 有自定义标题行时压掉官方标题行，避免多一行标题
-            title = if (header == null) title else null,
+            // 标题走官方；左右按钮走官方 startAction/endAction 插槽，放我们的玻璃圆钮。
+            // header（自绘整行）仅在没有插槽按钮时兜底，避免和官方标题叠两行。
+            title = if (header == null || leadingAction != null || trailingAction != null) title else null,
+            startAction = leadingAction,
+            endAction = trailingAction,
             insideMargin = DpSize(SHEET_INSIDE_MARGIN, 0.dp),
-            headerBottomContent = { if (header != null) header() },
+            headerBottomContent = {
+                if (header != null && leadingAction == null && trailingAction == null) header()
+            },
         ) { innerPadding ->
             Box(Modifier.fillMaxWidth()) {
                 Column(

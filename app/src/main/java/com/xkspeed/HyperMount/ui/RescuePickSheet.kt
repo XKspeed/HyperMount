@@ -89,24 +89,15 @@ fun RescuePickSheet(
                 searchHint = t("搜索快照名", "Search snapshots"),
             )
         },
-        header = {
-            GlassSheetHeader(
-                title = t("救砖组件", "Rescue component"),
+        // miuix：关闭按钮走官方 GlassBottomSheet 的 endAction 插槽，放我们的液态玻璃圆钮。
+        // 这张面板没有主操作，左上角空着；搜索入口收掉。
+        trailingAction = {
+            com.xkspeed.HyperMount.ui.component.glass.LiquidTopBarButton(
+                onClick = onDismiss,
                 backdrop = backdrop,
-                expanded = true,
-                leadingIcon = symbolPainter(MiuixIcons.Symbol.Close1),
-                leadingDescription = t("关闭", "Close"),
-                onLeading = onDismiss,
-                searchable = true,
-                searching = searching,
-                query = query,
-                onQueryChange = { query = it },
-                onOpenSearch = { searching = true },
-                onCloseSearch = {
-                    searching = false
-                    query = ""
-                },
-                searchHint = t("搜索快照名", "Search snapshots"),
+                icon = symbolPainter(MiuixIcons.Symbol.Close1),
+                contentDescription = t("关闭", "Close"),
+                samplingTick = com.xkspeed.HyperMount.ui.component.LocalSheetScrollOffset.current,
             )
         },
     ) {

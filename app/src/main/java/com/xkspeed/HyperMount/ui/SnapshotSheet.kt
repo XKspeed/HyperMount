@@ -20,12 +20,15 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,18 +49,26 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.core.Snapshot
 import com.xkspeed.HyperMount.core.Snapshots
 import com.xkspeed.HyperMount.i18n.t
 import com.kyant.backdrop.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop as IosBlurBackdrop
+import io.github.neoruaa.glasmio.scaffold.GlasmioFloatingSearch
 import com.xkspeed.HyperMount.ui.component.GlassSheet
 import com.xkspeed.HyperMount.ui.ios.AppDialog
 import com.xkspeed.HyperMount.ui.ios.IosSheetHeader
 import com.xkspeed.HyperMount.ui.ios.AppDialogButton
 import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.ui.component.GlassSheetHeader
+import com.xkspeed.HyperMount.ui.component.LocalSheetScrollOffset
 import com.xkspeed.HyperMount.ui.component.rememberSheetBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +89,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 import com.xkspeed.HyperMount.ui.util.g2Shape
 import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.icon.symbol.Download
 import top.yukonga.miuix.kmp.icon.symbol.Edit
@@ -326,8 +338,9 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
         scrollResetKey = view,
         bottomBar = multiBar.takeIf { multiSelect && view == SnapshotSheetView.List },
         iosHeader = {
-            // iOS：只留标题 + 「＋」（记录快照）+ 右上角的叉。
-            // 搜索与长按加号那套入口都收掉；进多选改成在列表里长按任意一条。
+            // iOS：标题 + 左上「＋」（记录快照）+ 搜索 + 右上角关闭。
+            // 图标放大到 1.5 倍；搜索走官方全屏浮动搜索，不再内嵌胶囊。
+            // 进多选改成在列表里长按任意一条。
             IosSheetHeader(
                 title = title,
                 leadingIcon = symbolPainter(MiuixIcons.Symbol.Add),
@@ -337,6 +350,12 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                     t("记录当前快照", "Snapshot")
                 },
                 onLeading = if (multiSelect) null else capture,
+                onSearch = if (view == SnapshotSheetView.List && !multiSelect) {
+                    { searching = true }
+                } else {
+                    null
+                },
+                iconScale = 1.5f,
                 // 多选态没有「取消多选」入口了：关面板时一并退出，避免下次打开还停在多选
                 onClose = {
                     exitMultiSelect()
@@ -344,41 +363,38 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                 },
             )
         },
-        header = {
-            GlassSheetHeader(
-                title = title,
-                backdrop = backdrop,
-                expanded = true,
-                leadingIcon = symbolPainter(MiuixIcons.Symbol.Add),
-                leadingDescription = if (multiSelect) {
-                    t("取消多选", "Exit selection")
-                } else if (capturing) {
-                    t("正在复制…", "Copying…")
-                } else {
-                    t("记录当前快照 长按进多选", "Snapshot · long-press to select")
-                },
-                onLeading = if (multiSelect) {
+        // miuix：左右按钮走官方 GlassBottomSheet 的 startAction/endAction 插槽，
+        // 槽里放我们自己的液态玻璃圆钮（对标 iOS 的 IosSheetHeader）。只留加号 + 关闭，
+        // 搜索/多选入口收掉，进多选靠列表长按那一条。
+        leadingAction = {
+            com.xkspeed.HyperMount.ui.component.glass.LiquidTopBarButton(
+                onClick = if (multiSelect) {
                     { exitMultiSelect() }
                 } else {
                     capture
                 },
-                onLeadingLongPress = if (multiSelect) null else ({ enterMultiSelect() }),
-                // 加号逆时针转 45° = 叉，作为「取消多选」；
-                // 「＋」的臂是边长、转成「×」后外接正方形缩到 1/√2，同步放大 √2 视觉才等大
-                leadingRotation = if (multiSelect) -45f else 0f,
-                leadingScale = if (multiSelect) ROOT_TWO else 1f,
-                leadingTintAlpha = if (capturing) 0.4f else 1f,
-                onClose = onDismiss,
-                searchable = view == SnapshotSheetView.List && !multiSelect,
-                searching = searching,
-                query = query,
-                onQueryChange = { query = it },
-                onOpenSearch = { searching = true },
-                onCloseSearch = {
-                    searching = false
-                    query = ""
+                backdrop = backdrop,
+                icon = symbolPainter(MiuixIcons.Symbol.Add),
+                contentDescription = if (multiSelect) {
+                    t("取消多选", "Exit selection")
+                } else {
+                    t("记录当前快照", "Snapshot")
                 },
-                searchHint = t("搜索快照名", "Search snapshots"),
+                iconRotation = if (multiSelect) -45f else 0f,
+                iconScale = if (multiSelect) ROOT_TWO else 1f,
+                samplingTick = LocalSheetScrollOffset.current,
+            )
+        },
+        trailingAction = {
+            com.xkspeed.HyperMount.ui.component.glass.LiquidTopBarButton(
+                onClick = {
+                    exitMultiSelect()
+                    onDismiss()
+                },
+                backdrop = backdrop,
+                icon = symbolPainter(MiuixIcons.Symbol.Close1),
+                contentDescription = t("关闭", "Close"),
+                samplingTick = LocalSheetScrollOffset.current,
             )
         },
     ) {
@@ -707,6 +723,66 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                 color = MiuixTheme.colorScheme.onSurface,
                 style = MiuixTheme.textStyles.main,
             )
+        }
+    }
+
+    // iOS：点顶部搜索按钮后弹官方全屏浮动搜索。搜索框从底部浮起、结果覆盖全屏。
+    // 用全屏透明 Dialog 承载（GlasmioFloatingSearch 是全屏包裹式组件，必须占满一整个窗口）。
+    if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS && searching) {
+        Dialog(
+            onDismissRequest = { searching = false; query = "" },
+            properties = DialogProperties(
+                dismissOnBackPress = true,
+                dismissOnClickOutside = false,
+                usePlatformDefaultWidth = false,
+            ),
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                GlasmioFloatingSearch(
+                    active = true,
+                    query = TextFieldValue(query, TextRange(query.length)),
+                    onQueryChange = { query = it.text },
+                    onSearch = {},
+                    onDismiss = { searching = false; query = "" },
+                    placeholder = t("搜索快照名", "Search snapshots"),
+                    cancelLabel = t("取消", "Cancel"),
+                    backdrop = IosBlurBackdrop.current,
+                    handleBack = true,
+                    results = { padding ->
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(padding)
+                                .padding(horizontal = 12.dp),
+                        ) {
+                            if (shown.isEmpty()) {
+                                Text(
+                                    t("没有匹配的快照", "No matching snapshots"),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 26.dp),
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    style = MiuixTheme.textStyles.subtitle,
+                                    textAlign = TextAlign.Center,
+                                )
+                            } else {
+                                shown.forEach { snap ->
+                                    SnapshotRow(
+                                        snap = snap,
+                                        onClick = {
+                                            searching = false
+                                            query = ""
+                                            detail = snap
+                                            view = SnapshotSheetView.Detail
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ) {}
+            }
         }
     }
 }

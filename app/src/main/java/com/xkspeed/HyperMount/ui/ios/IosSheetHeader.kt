@@ -2,6 +2,7 @@ package com.xkspeed.HyperMount.ui.ios
 
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,6 +23,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Search
 
 /**
  * iOS 底部面板的标题行：官方 [GlasmioSheetTopToolbar]（标题 + 右侧圆钮），
@@ -40,7 +42,11 @@ fun IosSheetHeader(
     leadingDescription: String = "",
     onLeading: (() -> Unit)? = null,
     onLeadingLongPress: (() -> Unit)? = null,
+    /** 左侧搜索按钮；null 不画。点开由调用方弹全屏浮动搜索 */
+    onSearch: (() -> Unit)? = null,
     onClose: (() -> Unit)? = null,
+    /** 图标长宽倍率：快照页用 1.5 把顶部图标放大 */
+    iconScale: Float = 1f,
     searchable: Boolean = false,
     searching: Boolean = false,
     query: String = "",
@@ -53,21 +59,36 @@ fun IosSheetHeader(
     Column(Modifier.fillMaxWidth()) {
         GlasmioSheetTopToolbar(
             title = title,
-            // 主操作（记录快照 / 加号）在左上角，叉在右上角，和示例 Sheet 的两端布局一致
+            // 主操作（记录快照 / 加号）与搜索在左上角，叉在右上角，和示例 Sheet 的两端布局一致
             navigation = {
-                if (onLeading != null && leadingIcon != null) {
-                    GlasmioSheetToolbarButton(
-                        onClick = onLeading,
-                        onLongClick = onLeadingLongPress,
-                        // 按住按钮拖动时不要让面板跟着走（官方 sheet 的拖动从标题行起算）
-                        modifier = Modifier.holdNoScroll(),
-                    ) {
-                        Icon(
-                            painter = leadingIcon,
-                            contentDescription = leadingDescription,
-                            tint = colors.content,
-                            modifier = Modifier.size(20.dp),
-                        )
+                Row {
+                    if (onLeading != null && leadingIcon != null) {
+                        GlasmioSheetToolbarButton(
+                            onClick = onLeading,
+                            onLongClick = onLeadingLongPress,
+                            // 按住按钮拖动时不要让面板跟着走（官方 sheet 的拖动从标题行起算）
+                            modifier = Modifier.holdNoScroll(),
+                        ) {
+                            Icon(
+                                painter = leadingIcon,
+                                contentDescription = leadingDescription,
+                                tint = colors.content,
+                                modifier = Modifier.size(20.dp * iconScale),
+                            )
+                        }
+                    }
+                    if (onSearch != null) {
+                        GlasmioSheetToolbarButton(
+                            onClick = onSearch,
+                            modifier = Modifier.holdNoScroll(),
+                        ) {
+                            Icon(
+                                painter = symbolPainter(MiuixIcons.Symbol.Search),
+                                contentDescription = t("搜索", "Search"),
+                                tint = colors.content,
+                                modifier = Modifier.size(20.dp * iconScale),
+                            )
+                        }
                     }
                 }
             },
@@ -81,7 +102,7 @@ fun IosSheetHeader(
                             painter = symbolPainter(MiuixIcons.Symbol.Close1),
                             contentDescription = t("关闭", "Close"),
                             tint = colors.content,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(18.dp * iconScale),
                         )
                     }
                 }

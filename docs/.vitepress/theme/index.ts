@@ -3,17 +3,18 @@ import { onMounted } from "vue";
 import { useData } from "vitepress";
 import "./style/var.css";
 
-/**
- * 与 App 内更新检查同源的一组镜像，GitHub 直连不通时挨个试。
- * 官网只做「换个前缀」这一层，真正的探测在客户端里做。
- */
-const MIRRORS = [
-  "https://gh-proxy.com/",
-  "https://ghproxy.net/",
-  "https://ghfast.top/",
-];
-
 const FALLBACK_URL = "https://github.com/XKspeed/HyperMount/releases/latest";
+
+/**
+ * GitHub 直链 → Gitee 同形直链（和 App 内 Mirrors.kt 同一套映射规则）。
+ * 官网「走镜像下载」走这里：国内源直接下载，不再绕 gh-proxy 之类的第三方代理。
+ * 非本项目地址原样返回，避免拼出死链。
+ */
+function toGitee(url: string): string {
+  const GH = "https://github.com/XKspeed/HyperMount/";
+  const GITEE = "https://gitee.com/xzj3212/HyperMount/";
+  return url.startsWith(GH) ? GITEE + url.slice(GH.length) : url;
+}
 
 let manifest: Promise<any> | null = null;
 
@@ -62,13 +63,13 @@ export default {
         el.textContent = version || "最新版";
       });
       links.forEach((el) => el.setAttribute("href", url));
-      mirror.forEach((el) => el.setAttribute("href", MIRRORS[0] + url));
+      mirror.forEach((el) => el.setAttribute("href", toGitee(url)));
 
       modVersion.forEach((el) => {
         el.textContent = mVersion || "最新版";
       });
       modLinks.forEach((el) => el.setAttribute("href", mUrl));
-      modMirror.forEach((el) => el.setAttribute("href", MIRRORS[0] + mUrl));
+      modMirror.forEach((el) => el.setAttribute("href", toGitee(mUrl)));
     });
   },
 };
