@@ -18,6 +18,11 @@ app/release-key.jks
 # Kotlin 编译器会话文件
 .kotlin/
 
+# 本地一键打包脚本与运行日志（只在本地用，不入库）
+/打App包.sh
+/打模块包.sh
+/error.log
+
 # 官网（VitePress）
 docs/node_modules/
 docs/.vitepress/dist/

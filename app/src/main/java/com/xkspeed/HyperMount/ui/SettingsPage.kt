@@ -33,7 +33,6 @@ import com.xkspeed.HyperMount.core.AppLog
 import com.xkspeed.HyperMount.core.Logcat
 import com.xkspeed.HyperMount.core.Module
 import com.xkspeed.HyperMount.core.ModuleState
-import com.xkspeed.HyperMount.core.SnapshotConfig
 import com.xkspeed.HyperMount.core.UpdateChannel
 import com.xkspeed.HyperMount.i18n.AppLang
 import com.xkspeed.HyperMount.i18n.t
@@ -48,10 +47,8 @@ import com.xkspeed.HyperMount.ui.ios.AppTextField
 import com.xkspeed.HyperMount.ui.ios.IosGroup
 import com.xkspeed.HyperMount.ui.ios.IosMenuRow
 import com.xkspeed.HyperMount.ui.ios.IosRow
-import com.xkspeed.HyperMount.ui.ios.IosSliderRow
 import com.xkspeed.HyperMount.ui.util.compactPathLabel
 import com.xkspeed.HyperMount.ui.ios.IosSwitchRow
-import com.xkspeed.HyperMount.ui.components.CardSliderPreference
 import com.xkspeed.HyperMount.ui.components.locateHighlight
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -67,7 +64,6 @@ import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
-import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import com.xkspeed.HyperMount.ui.util.symbolPainter
 
@@ -196,16 +192,6 @@ fun SettingsPage(
                 }
             }
             item {
-                IosSliderRow(
-                    title = t("导出包压缩等级", "Export compression level"),
-                    value = SnapshotConfig.level.toFloat(),
-                    onValueChange = { SnapshotConfig.updateLevel(it.roundToInt()) },
-                    onValueChangeFinished = { SnapshotConfig.save(context) },
-                    valueRange = SnapshotConfig.MIN_LEVEL.toFloat()..SnapshotConfig.MAX_LEVEL.toFloat(),
-                    valueText = "${SnapshotConfig.level}",
-                )
-            }
-            item {
                 IosGroup(title = t("运行", "General"), modifier = Modifier.locateHighlight(LocateTarget.LOG_DIR)) {
                     // 长按手填在 iOS 行里没有对应手势，拆成独立可见的一行
                     IosRow(
@@ -300,21 +286,6 @@ fun SettingsPage(
                             state = select,
                         )
                     }
-                }
-                // 导出包压缩等级：1=最快，9=极限压缩最小；默认 1
-                // 标题在卡外、滑杆裸放：不再为了一个滑杆摆一整张卡
-                item {
-                    CardSliderPreference(
-                        title = t("导出包压缩等级", "Export compression level"),
-                        value = SnapshotConfig.level.toFloat(),
-                        defaultValue = SnapshotConfig.DEFAULT_LEVEL.toFloat(),
-                        onValueChange = { SnapshotConfig.updateLevel(it.roundToInt()) },
-                        onValueChangeFinished = { SnapshotConfig.save(context) },
-                        valueRange = SnapshotConfig.MIN_LEVEL.toFloat()..SnapshotConfig.MAX_LEVEL.toFloat(),
-                        steps = SnapshotConfig.MAX_LEVEL - SnapshotConfig.MIN_LEVEL - 1,
-                        valueText = "${SnapshotConfig.level}",
-                        inputUnit = "",
-                    )
                 }
                 item { SmallTitle(t("运行", "General")) }
                 item {

@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
@@ -386,9 +387,11 @@ private fun DialogWindow(
         glassBackdrop?.let { ScrimBackdrop(it, Color(0x33000000)) }
     }
 
-    // 入场：从小一号淡入，跟系统对话框的观感对齐
+    // 底部弹窗：从屏幕下方滑入淡入，跟 miuix GlassBottomSheet 观感一致
     val appear = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, tween(180)) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, tween(220)) }
+    val density = LocalDensity.current
+    val slidePx = with(density) { 48.dp.toPx() }
 
     Box(
         modifier = Modifier
@@ -401,16 +404,17 @@ private fun DialogWindow(
                 indication = null,
                 onClick = onDismiss,
             ),
-        contentAlignment = Alignment.Center,
+        // 贴底：澎湃 OS 的对话框从底部弹出，不是居中的卡片
+        contentAlignment = Alignment.BottomCenter,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 40.dp)
+                // 左右留边距、底部避让手势条；贴底后按钮不会被导航条挡住
+                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp)
+                .navigationBarsPadding()
                 .graphicsLayer {
-                    val s = 0.94f + 0.06f * appear.value
-                    scaleX = s
-                    scaleY = s
+                    translationY = (1f - appear.value) * slidePx
                 }
                 // 官方玻璃材质：与真 GlassDialog 同一套；glassPanel 自带阴影与实色 fallback
                 .then(

@@ -587,7 +587,7 @@ object Snapshots {
             // Android 上 JBinding 自己 System.loadLibrary 加载 native，失败就当组件不可用
             val lib = runCatching { SevenZip.openOutArchive7z() }
                 .getOrElse { return@withContext PackResult(error = t("7z 组件不可用", "7z component unavailable")) }
-            lib.setLevel(SnapshotConfig.level)
+            lib.setLevel(1)  // 压缩等级固定 1（最快）：设置页入口已移除
             lib.createArchive(outStream, sources.size, object : IOutCreateCallback<IOutItem7z> {
                 override fun setOperationResult(operationResultOk: Boolean) {}
                 override fun setTotal(total: Long) {}
@@ -683,37 +683,3 @@ data class PackResult(
     val cancelled: Boolean = false,
     val error: String? = null,
 )
-
-/**
- * 快照导出包（7z）的压缩等级
- *
- * 1 = 最快压缩，9 = 极限压缩（最慢、体积最小）。
- * 同类 APK 固实压缩收益大，默认 1。设置页那根滑块直接改这里。
- */
-object SnapshotConfig {
-    const val MIN_LEVEL = 1
-    const val MAX_LEVEL = 9
-    const val DEFAULT_LEVEL = 1
-
-    var level by mutableStateOf(DEFAULT_LEVEL)
-        private set
-
-    private const val PREFS = "snapshot_config"
-    private const val KEY_LEVEL = "zip_level"
-
-    fun load(context: Context) {
-        level = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getInt(KEY_LEVEL, DEFAULT_LEVEL)
-            .coerceIn(MIN_LEVEL, MAX_LEVEL)
-    }
-
-    /** 拖动中实时改内存值；落盘单独调 [save]，跟 ConfigPage 的滑块一个节奏 */
-    fun updateLevel(value: Int) {
-        level = value.coerceIn(MIN_LEVEL, MAX_LEVEL)
-    }
-
-    fun save(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putInt(KEY_LEVEL, level).apply()
-    }
-}

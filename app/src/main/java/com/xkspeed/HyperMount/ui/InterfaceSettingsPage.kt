@@ -1,17 +1,6 @@
 package com.xkspeed.HyperMount.ui
 
 import android.content.Context
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.onSizeChanged
-import com.xkspeed.HyperMount.ui.components.sliderTapFraction
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -21,11 +10,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -40,13 +27,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import com.xkspeed.HyperMount.core.CRASH_LIMIT_MANUAL
 import com.xkspeed.HyperMount.core.DaemonService
 import com.xkspeed.HyperMount.core.DaemonStatus
@@ -70,11 +53,10 @@ import com.xkspeed.HyperMount.ui.ios.IosSliderRow
 import com.xkspeed.HyperMount.ui.ios.IosSwitchRow
 import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
 import com.xkspeed.HyperMount.ui.components.CardSliderPreference
+import com.xkspeed.HyperMount.ui.components.SliderInputPreference
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -85,7 +67,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 import kotlin.math.roundToInt
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
-import com.xkspeed.HyperMount.ui.util.g2Capsule
 
 /**
  * 守护时长：1 小时到 6 小时连续可拖，最右留一小截是「无限制」
@@ -201,10 +182,6 @@ fun InterfaceSettingsPage(
             else (saved / 60f).coerceIn(WATCH_MIN_MIN, WATCH_MAX_MIN)
         )
     }
-    // 胶囊定位要滑条实际宽度；dragging 决定胶囊出不出现
-    var sliderWidthPx by remember { mutableIntStateOf(0) }
-    var dragging by remember { mutableStateOf(false) }
-
     // 守护判定条件：窗口秒数与窗口内重启次数
     // 拖动时按浮点走（无极档），松手才吸附到最近的整数并落盘
     var watchWindow by remember(state.watchWindow) {
@@ -435,7 +412,7 @@ fun InterfaceSettingsPage(
                             exit = fadeOut() + shrinkVertically(),
                         ) {
                             IosSwitchRow(
-                                title = t("每次SystemUI重启都记录日志", "Log on every SystemUI restart"),
+                                title = t("每次 SystemUI 重启都记录日志", "Log on every SystemUI restart"),
                                 checked = restartLog,
                                 onCheckedChange = {
                                     restartLog = it
@@ -451,45 +428,51 @@ fun InterfaceSettingsPage(
                             IosSliderRow(
                                 title = t("守护时长", "Watch duration"),
                                 value = durationMin,
-                                onValueChange = {
-                                    dragging = true
-                                    durationMin = snapWatch(it)
-                                },
-                                onValueChangeFinished = {
-                                    dragging = false
-                                    persistDuration()
-                                },
+                                onValueChange = { durationMin = snapWatch(it) },
+                                onValueChangeFinished = { persistDuration() },
                                 valueRange = WATCH_MIN_MIN..WATCH_UNLIMITED_MIN,
                                 valueText = watchLabel(durationMin),
                                 grouped = false,
                             )
                         }
-                        IosSliderRow(
-                            title = t("监控时长", "Watch window"),
-                            value = watchWindow,
-                            onValueChange = { watchWindow = it },
-                            onValueChangeFinished = {
-                                val v = watchWindow.roundToInt().coerceIn(5, 60)
-                                watchWindow = v.toFloat()
-                                onSetConf("WATCH_WINDOW", v.toString())
-                            },
-                            valueRange = 5f..60f,
-                            valueText = t("最近 ${watchWindow.roundToInt()} 秒", "Last ${watchWindow.roundToInt()} s"),
-                            grouped = false,
-                        )
-                        IosSliderRow(
-                            title = t("崩溃次数", "Restart count"),
-                            value = watchCount,
-                            onValueChange = { watchCount = it },
-                            onValueChangeFinished = {
-                                val v = watchCount.roundToInt().coerceIn(2, 5)
-                                watchCount = v.toFloat()
-                                onSetConf("WATCH_COUNT", v.toString())
-                            },
-                            valueRange = 2f..5f,
-                            valueText = t("${watchCount.roundToInt()} 次", "${watchCount.roundToInt()} times"),
-                            grouped = false,
-                        )
+                        AnimatedVisibility(
+                            visible = loaded && status.supported && !status.running,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            IosSliderRow(
+                                title = t("监控范围", "Monitor range"),
+                                value = watchWindow,
+                                onValueChange = { watchWindow = it },
+                                onValueChangeFinished = {
+                                    val v = watchWindow.roundToInt().coerceIn(5, 60)
+                                    watchWindow = v.toFloat()
+                                    onSetConf("WATCH_WINDOW", v.toString())
+                                },
+                                valueRange = 5f..60f,
+                                valueText = t("最近 ${watchWindow.roundToInt()} 秒", "Last ${watchWindow.roundToInt()} s"),
+                                grouped = false,
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = loaded && status.supported && !status.running,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            IosSliderRow(
+                                title = t("触发条件", "Trigger condition"),
+                                value = watchCount,
+                                onValueChange = { watchCount = it },
+                                onValueChangeFinished = {
+                                    val v = watchCount.roundToInt().coerceIn(2, 5)
+                                    watchCount = v.toFloat()
+                                    onSetConf("WATCH_COUNT", v.toString())
+                                },
+                                valueRange = 2f..5f,
+                                valueText = t("崩溃 ${watchCount.roundToInt()} 次", "${watchCount.roundToInt()} crashes"),
+                                grouped = false,
+                            )
+                        }
                     }
                 }
                 }
@@ -630,6 +613,7 @@ fun InterfaceSettingsPage(
 
         // ---- 常驻状态 ----
         // 与下面的「救砖逻辑」一致：只有选了「日志 + 救砖」才展开这块
+        // 全局守护的开关、记录日志、三条参数滑条同放一张卡，视觉上收成一组
         item {
             AnimatedVisibility(
                 visible = modeIndex >= 2,
@@ -638,247 +622,103 @@ fun InterfaceSettingsPage(
             ) {
                 Column {
                     SmallTitle(t("全局常驻救砖", "Always-on rescue"))
-                    // 状态卡已去掉：模块不支持 / 还没读完时点开关会弹提示，不再常驻一块灰字
                     SectionCard {
                         SwitchPreference(
                             checked = status.running,
-                            // 永远能点：不支持 / 没读完都在 toggleWatch 里拦下并说明原因，
-                            // 留一个点不动的开关只会让人以为坏了
-                            enabled = !busy,
-                            onCheckedChange = { toggleWatch(it) },
-                            title = t("全局守护", "Global daemon"),
-                            // 下面紧跟「每次重启记录日志」：底部内缩收一半 两行靠在一起
+                        // 永远能点：不支持 / 没读完都在 toggleWatch 里拦下并说明原因，
+                        // 留一个点不动的开关只会让人以为坏了
+                        enabled = !busy,
+                        onCheckedChange = { toggleWatch(it) },
+                        title = t("全局守护", "Global daemon"),
+                        insideMargin = PaddingValues(
+                            start = 16.dp,
+                            top = 14.dp,
+                            end = 16.dp,
+                            bottom = 8.dp,
+                        ),
+                    )
+
+                    // 守护跑着才展开：它管的是每次重启抓不抓日志，守护不在就没人执行
+                    AnimatedVisibility(
+                        visible = status.running,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        SwitchPreference(
+                            checked = restartLog,
+                            onCheckedChange = {
+                                restartLog = it
+                                onSetConf("RESTART_LOG", if (it) "1" else "0")
+                            },
+                            title = t("每次 SystemUI 重启都记录日志", "Log on every SystemUI restart"),
                             insideMargin = PaddingValues(
                                 start = 16.dp,
-                                top = 14.dp,
+                                top = 8.dp,
                                 end = 16.dp,
                                 bottom = 8.dp,
                             ),
                         )
+                    }
 
-                        // 守护跑着才展开：它管的是每次重启抓不抓日志，守护不在就没人执行
-                        // 展开/收起跟上面的开关同步做高度动画，和下面时长滑条一个节奏
-                        AnimatedVisibility(
-                            visible = status.running,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut(),
-                        ) {
-                            SwitchPreference(
-                                checked = restartLog,
-                                onCheckedChange = {
-                                    restartLog = it
-                                    onSetConf("RESTART_LOG", if (it) "1" else "0")
+                    // 守护没跑（且支持 / 读完）才露出三条参数滑条；跟上面的记录日志行互斥
+                    // 用裸控件 SliderInputPreference 而非 CardSliderPreference：后者自带卡壳，
+                    // 套进本卡会成「卡中卡」、内边距吃掉滑轨宽度；裸控件直接铺满本卡宽度
+                    AnimatedVisibility(
+                        visible = loaded && status.supported && !status.running,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column {
+                            SliderInputPreference(
+                                title = t("守护时长", "Watch duration"),
+                                value = durationMin,
+                                defaultValue = WATCH_UNLIMITED_MIN,
+                                onValueChange = { durationMin = snapWatch(it) },
+                                onValueChangeFinished = { persistDuration() },
+                                valueRange = WATCH_MIN_MIN..WATCH_UNLIMITED_MIN,
+                                steps = 0,
+                                valueText = watchLabel(durationMin),
+                                showKeyPoints = true,
+                                keyPoints = WATCH_NODES,
+                                hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+                                inputEnabled = false,
+                            )
+                            SliderInputPreference(
+                                title = t("监控范围", "Monitor range"),
+                                value = watchWindow,
+                                defaultValue = 30f,
+                                onValueChange = { watchWindow = it },
+                                onValueChangeFinished = {
+                                    val v = watchWindow.roundToInt().coerceIn(5, 60)
+                                    watchWindow = v.toFloat()
+                                    onSetConf("WATCH_WINDOW", v.toString())
                                 },
-                                title = t("每次SystemUI重启都记录日志", "Log on every SystemUI restart"),
-                                insideMargin = PaddingValues(
-                                    start = 16.dp,
-                                    top = 8.dp,
-                                    end = 16.dp,
-                                    bottom = 8.dp,
-                                ),
+                                valueRange = 5f..60f,
+                                // 不设档位：5~60 秒之间连续拖，松手吸附到整秒
+                                steps = 0,
+                                valueText = t("最近 ${watchWindow.roundToInt()} 秒", "Last ${watchWindow.roundToInt()} s"),
+                                inputRange = 5f..60f,
+                                inputUnit = t("秒", "s"),
+                            )
+                            SliderInputPreference(
+                                title = t("触发条件", "Trigger condition"),
+                                value = watchCount,
+                                defaultValue = 3f,
+                                onValueChange = { watchCount = it },
+                                onValueChangeFinished = {
+                                    val v = watchCount.roundToInt().coerceIn(2, 5)
+                                    watchCount = v.toFloat()
+                                    onSetConf("WATCH_COUNT", v.toString())
+                                },
+                                valueRange = 2f..5f,
+                                steps = 0,
+                                valueText = t("崩溃 ${watchCount.roundToInt()} 次", "${watchCount.roundToInt()} crashes"),
+                                inputRange = 2f..5f,
+                                inputUnit = t("次", "times"),
                             )
                         }
-
-                        // 时长：1h 到 6h 连续可拖，最右留一截是无限制；2/4/6h 会被吸过去
-                        // 当前值只在拖动胶囊上出现，上面不再重复一行
-                        // 守护跑着的时候收起来：改了也得关掉再开才生效，摆着反而误导
-                        AnimatedVisibility(
-                            visible = loaded && status.supported && !status.running,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut(),
-                        ) {
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                                    .padding(bottom = 10.dp),
-                            ) {
-                                val bubbleAlpha by animateFloatAsState(
-                                    targetValue = if (dragging) 1f else 0f,
-                                    animationSpec = tween(120),
-                                    label = "watchBubble",
-                                )
-                                // 跟手必须和 Miuix Slider 内部同一条弹簧，否则胶囊会慢半拍
-                                val followMin by animateFloatAsState(
-                                    targetValue = durationMin,
-                                    animationSpec = if (dragging) {
-                                        spring(dampingRatio = 0.9f, stiffness = 1755f)
-                                    } else {
-                                        spring(dampingRatio = 0.96f, stiffness = 322f)
-                                    },
-                                    label = "watchFollow",
-                                )
-                                val fraction = ((followMin - WATCH_MIN_MIN) /
-                                    (WATCH_UNLIMITED_MIN - WATCH_MIN_MIN)).coerceIn(0f, 1f)
-
-                                // 节点文字 + 拖动胶囊：和缓存页同一套
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(30.dp)
-                                        .onSizeChanged { sliderWidthPx = it.width },
-                                ) {
-                                    val density = LocalDensity.current
-                                    val radius = with(density) { 10.dp.toPx() }
-                                    val usable = (sliderWidthPx - 2f * radius).coerceAtLeast(1f)
-                                    // 吸住了谁：胶囊停过去 那个节点的文字退场
-                                    val taken = if (dragging) {
-                                        WATCH_NODES.minByOrNull { abs(it - durationMin) }
-                                            ?.takeIf { abs(it - durationMin) <= WATCH_SNAP_MIN }
-                                    } else {
-                                        null
-                                    }
-
-                                    if (sliderWidthPx > 0) {
-                                        WATCH_NODES.forEach { node ->
-                                            val f = ((node - WATCH_MIN_MIN) /
-                                                (WATCH_UNLIMITED_MIN - WATCH_MIN_MIN)).coerceIn(0f, 1f)
-                                            val cx = radius + f * usable
-                                            val vanish by animateFloatAsState(
-                                                targetValue = if (taken != null && abs(taken - node) < 0.5f) 1f else 0f,
-                                                animationSpec = tween(120),
-                                                label = "watchNode$node",
-                                            )
-                                            if (vanish < 0.99f) {
-                                                Box(
-                                                    Modifier
-                                                        .align(Alignment.CenterStart)
-                                                        .graphicsLayer {
-                                                            translationX = cx - size.width / 2f
-                                                            alpha = 1f - vanish
-                                                            val s = 1f - 0.22f * vanish
-                                                            scaleX = s
-                                                            scaleY = s
-                                                        },
-                                                ) {
-                                                    Text(
-                                                        watchLabel(node),
-                                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                        style = MiuixTheme.textStyles.subtitle.copy(fontSize = 10.sp),
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    if (bubbleAlpha > 0.01f) {
-                                        // 实色：背后压着的节点文字不能透出来
-                                        val bubbleBg = lerp(
-                                            MiuixTheme.colorScheme.surface,
-                                            MiuixTheme.colorScheme.primary,
-                                            0.16f,
-                                        )
-                                        val x = radius + fraction * usable
-                                        Box(
-                                            Modifier
-                                                .align(Alignment.CenterStart)
-                                                .graphicsLayer { translationX = x - size.width / 2f }
-                                                .alpha(bubbleAlpha)
-                                                .clip(g2Capsule())
-                                                .background(bubbleBg)
-                                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(
-                                                watchLabel(durationMin),
-                                                color = MiuixTheme.colorScheme.primary,
-                                                style = MiuixTheme.textStyles.subtitle.copy(fontSize = 10.sp),
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Slider(
-                                    value = durationMin,
-                                    onValueChange = {
-                                        dragging = true
-                                        durationMin = snapWatch(it)
-                                    },
-                                    onValueChangeFinished = {
-                                        dragging = false
-                                        persistDuration()
-                                    },
-                                    valueRange = WATCH_MIN_MIN..WATCH_UNLIMITED_MIN,
-                                    // 不设档位：1 小时到 6 小时之间随便拖
-                                    steps = 0,
-                                    showKeyPoints = true,
-                                    keyPoints = WATCH_NODES,
-                                    hapticEffect = SliderDefaults.SliderHapticEffect.Step,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 2.dp)
-                                        .sliderTapFraction { f ->
-                                            durationMin = snapWatch(
-                                                WATCH_MIN_MIN + f * (WATCH_UNLIMITED_MIN - WATCH_MIN_MIN),
-                                            )
-                                            dragging = false
-                                            persistDuration()
-                                        },
-                                )
-
-                                // 判定条件：一句主文案 + 一句说明，和上面滑条同在一张卡
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp),
-                                ) {
-                                    Text(
-                                        t(
-                                            "${watchWindow.roundToInt()} 秒内 SystemUI 重启 " +
-                                                "${watchCount.roundToInt()} 次则进入守护",
-                                            "SystemUI restarting ${watchCount.roundToInt()} times within " +
-                                                "${watchWindow.roundToInt()} s enters the daemon",
-                                        ),
-                                        style = MiuixTheme.textStyles.subtitle,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        t("此时便可以等待自动救援 / 音量键救砖", "Automatic rescue and volume-key rescue become available"),
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        style = MiuixTheme.textStyles.subtitle,
-                                    )
-                                }
-
-                            }
-                        }
-                        // 两条滑杆移出卡片：标题在卡外、滑杆不再包卡片底
-                        CardSliderPreference(
-                            title = t("监控时长", "Watch window"),
-                            value = watchWindow,
-                            defaultValue = 30f,
-                            onValueChange = { watchWindow = it },
-                            onValueChangeFinished = {
-                                val v = watchWindow.roundToInt().coerceIn(5, 60)
-                                watchWindow = v.toFloat()
-                                onSetConf("WATCH_WINDOW", v.toString())
-                            },
-                            valueRange = 5f..60f,
-                            // 不设档位：5~60 秒之间连续拖，松手吸附到整秒
-                            steps = 0,
-                            valueText = t("最近 ${watchWindow.roundToInt()} 秒", "Last ${watchWindow.roundToInt()} s"),
-                            inputRange = 5f..60f,
-                            inputUnit = t("秒", "s"),
-                        )
-                        CardSliderPreference(
-                            title = t("崩溃次数", "Restart count"),
-                            value = watchCount,
-                            defaultValue = 3f,
-                            onValueChange = { watchCount = it },
-                            onValueChangeFinished = {
-                                val v = watchCount.roundToInt().coerceIn(2, 5)
-                                watchCount = v.toFloat()
-                                onSetConf("WATCH_COUNT", v.toString())
-                            },
-                            valueRange = 2f..5f,
-                            steps = 0,
-                            valueText = t("${watchCount.roundToInt()} 次", "${watchCount.roundToInt()} times"),
-                            inputRange = 2f..5f,
-                            inputUnit = t("次", "times"),
-                        )
                     }
+                }
                 }
             }
         }

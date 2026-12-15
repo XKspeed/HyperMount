@@ -429,3 +429,44 @@
 1. **`Root.kt`**：`workDir()` 从 `$MODULE_DIR/scripts/.work` 改为 `$MODULE_DIR/bin/.work`，删掉无人调用的 `scriptDir()`。
 2. **`Module.kt`**：`daemonStatus()` 读 watch/action 的 pid、state、limit 全走 `Root.workDir()`，无需改调用，自动跟着切到新目录。
 3. **配套**：模块端 `install` 覆盖安装会把旧 `scripts/.work` 状态迁移过来，救砖次数不丢；详见 module.md。App 端无需额外兼容。未提交未推送。
+
+### 2026-12-15 批（配置页全局常驻救砖 UI 对齐）
+
+> 改前读 `docs/app.md` UI 约定与 `InterfaceSettingsPage.kt` 双实现。用户反馈 miuix 下守护时长用自绘滑条、和下面两条不一致（下面两条显短），且守护开启后的隐藏逻辑只藏了守护时长一条。仅 App 端 UI。
+
+1. **miuix 守护时长**：那一大段自绘滑条（节点文字 + 拖动胶囊 + "X 秒内重启 Y 次进入守护"判定说明）整体换成普通 `CardSliderPreference`，与监控/触发两条样式宽度统一；吸附仍走 `snapWatch`，说明文字随之去掉。`dragging` / `sliderWidthPx` 及 20 条专属 import 一并清理。
+2. **两套改名**：监控时长→监控范围（Monitor range）、崩溃次数→触发条件（Trigger condition），滑条右侧值"N 次"→"崩溃 N 次"（N crashes）。iOS 与 miuix 都改。
+3. **隐藏逻辑**：守护运行时（status.running）守护时长 / 监控范围 / 触发条件三条统一收起（与守护时长原条件 `loaded && supported && !running` 一致），显示"每次 SystemUI 重启都记录日志"；此前监控/触发两条没有隐藏条件。两套都改。
+4. **更新日志**：纯 UI 改动并入 `update.md` 已有的「改进应用UI」，不新增条目。未提交未推送。
+
+### 2026-12-15 批二（miuix 底部 dialog + 滑条全宽 + 空格规范）
+
+> 改前读 `docs/app.md`、`Common.kt` 的 `DialogWindow`/`MiuixDialog`、`InterfaceSettingsPage.kt` 双实现、`SettingsPage.kt` 的「导出包压缩等级」滑条及 UI.md 文案节。用户反馈：miuix 该用底部 dialog 而非自写居中 dialog；全局常驻救砖两条滑条太窄/间距不一致、少显示一条；中文数字间没空格。仅 App 端 UI。
+
+1. **`Common.kt` `DialogWindow`**：miuix 的 `AppDialog` 从屏幕居中卡片改为**底部弹窗**——`Alignment.BottomCenter`、左右 16dp + 底部导航条避让、入场从下方滑入（appear 驱动 translationY，48dp，220ms）。一处改动覆盖全项目 17 个 AppDialog 调用点；玻璃材质 / 按钮行 / 点外取消逻辑不变。iOS 分支仍走官方 `GlasmioAlertDialog` 居中，不受影响。
+2. **`InterfaceSettingsPage.kt` miuix**：全局常驻救砖的三条滑条从外层 `SectionCard` 里拆出来，各自独占一张全宽卡（对齐设置页「导出包压缩等级」）——解决嵌套卡挤压导致显窄/少显示一条；三条 visibility 补上 `modeIndex >= 2`（拆出后不再被外层 AnimatedVisibility 挡着）。
+3. **空格规范**：`崩溃N次`→`崩溃 N 次`、`每次SystemUI重启`→`每次 SystemUI 重启`（两套 UI 都改）；`/workspace/.codebuddy/rules/UI.md` 文案节新增「中英文数字之间补空格（硬性）」条款（含例外：标点/百分号、英文文案不约束）。
+4. **更新日志**：纯 UI 改动并入 `update.md` 已有的「改进应用UI」，不新增条目。未提交未推送。
+
+### 2026-12-15 批三（4 卡合一 + 移除压缩等级 + AGENTS 路径）
+
+> 改前读 `docs/app.md`、`InterfaceSettingsPage.kt` 的 miuix 常驻状态段、`SettingsPage.kt` 两处压缩等级滑条、`Snapshot.kt` 的 `SnapshotConfig` 及 `MainActivity.kt` 的 load 调用。用户要求：miuix 全局常驻救砖 4 张卡合成 1 张；删除设置页导出包压缩等级、固定 1；修正 AGENTS.md 里 UI.md 的错误路径。仅 App 端 + 规则文档。
+
+1. **`InterfaceSettingsPage.kt` miuix**：「全局常驻救砖」从 4 张卡（开关卡 + 守护时长 + 监控范围 + 触发条件）合并为**同一张 `SectionCard`**——一个 item 内先放全局守护开关、守护运行时展开的「每次 SystemUI 重启都记录日志」、守护未运行时展开的三条参数滑条（包在一列里），互斥收起逻辑不变。iOS 分支本就是一个 `IosGroup`，未动。
+2. **移除导出包压缩等级（连底层）**：删 `SettingsPage.kt` 两处滑条（iOS + miuix）及相关 import；删 `Snapshot.kt` 的 `SnapshotConfig` 对象（`level` / `zip_level` 持久化键 / `load` / `save` / `updateLevel`）；压缩调用 `lib.setLevel(SnapshotConfig.level)` → `lib.setLevel(1)`；删 `MainActivity.kt` 的 `SnapshotConfig.load(this)` 和 import。老用户存过的非 1 值不再生效，统一固定 1。
+3. **AGENTS.md 路径**：`/workspace/.codebuddy/rules/AGENTS.md` 第 35 行 `UI 规范在 /workspace/UI.md` → `/workspace/.codebuddy/rules/UI.md`（`/workspace/AGENTS.md` 路牌里本来就是对的，未动）。
+4. **更新日志**：删压缩等级是功能改动，`update.md` 更改段加「移除导出包压缩等级」；4 卡合一属 UI，并入已有「改进应用UI」不新增。未提交未推送。
+
+### 2026-12-15 批四（常驻救砖三条滑杆改裸控件）
+
+> 改前读 `docs/app.md`、`SliderInput.kt` 的 `SliderInputPreference`/`CardSliderPreference`、`Common.kt` 的 `SectionCard`、`UiSettingsPage.kt` 主题页滑条标准写法。用户反馈：批三把三条滑杆塞进外层 `SectionCard` 后宽度变窄难看。根因是 `CardSliderPreference` 自带 `SectionCard`，套进大卡成了「卡中卡」、内边距吃掉滑轨宽度。仅 App 端 UI。
+
+1. **`InterfaceSettingsPage.kt` miuix**：常驻状态大卡内三条滑杆（守护时长 / 监控范围 / 触发条件）从 `CardSliderPreference` 换成裸控件 `SliderInputPreference`——后者不含卡壳，直接铺满外层大卡宽度（自带 16dp insideMargin 与卡内 SwitchPreference 对齐）。仍保持一张卡 + 互斥收起逻辑；790 行崩溃阈值那处 `CardSliderPreference` 不动。加 `SliderInputPreference` import。
+2. **更新日志**：纯 UI 微调，并入已有「改进应用UI」，不新增条目。未提交未推送。
+
+### 2026-12-15 批五（补回全局常驻救砖标题）
+
+> 改前读 `docs/app.md`、`InterfaceSettingsPage.kt` 双实现。用户反馈：批三「4 卡合一」时把 miuix 卡片外的 `SmallTitle`「全局常驻救砖」弄丢了，而 iOS 分支的 `IosGroup(title=...)` 一直在。仅 App 端 UI。
+
+1. **`InterfaceSettingsPage.kt` miuix**：常驻状态段在外层 `AnimatedVisibility` 内、`SectionCard` 外补一层 `Column`，首行放 `SmallTitle(t("全局常驻救砖", "Always-on rescue"))`——标题回到卡片上方，与 iOS 分支一致。括号深度已脚本核对平衡，`SmallTitle` import 本就在。
+2. **更新日志**：纯 UI 补漏，并入已有「改进应用UI」，不新增条目。未提交未推送。

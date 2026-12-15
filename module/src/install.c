@@ -658,8 +658,8 @@ int install_main(int argc, char **argv) {
     step_keep_files(&kept_rescue, &kept_prop);
     step_merge_conf(&kept_conf);
 
-    print_summary(kept_conf, kept_ui, kept_rescue, kept_prop);
     print_changelog();
+    print_summary(kept_conf, kept_ui, kept_rescue, kept_prop);
 
     /* KernelSU / APatch 把模块根的 webroot 当 WebUI 入口，软链要清掉 */
     char wr[PATH_MAX];
