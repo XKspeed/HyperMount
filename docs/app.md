@@ -517,3 +517,130 @@
 2. **`docs/index.md`**：hero actions 在 GitHub 后新增 `Gitee` 按钮（`https://gitee.com/xzj3212/HyperMount`）；两张下载卡的镜像按钮兜底 href 从 gh-proxy 改成 `https://gitee.com/xzj3212/HyperMount/releases`（JS 未执行时不指向代理）。
 3. **`.github/workflows/release.yml`**：`sync-gitee` job 去掉 `if: vars.GITEE_ENABLED == 'true'`，正式版每次发版强制同步 Gitee，不依赖仓库变量开关。YAML 校验通过（`sync-gitee` job 已无 `if`）。
 4. **过渡期说明**：当前 `update.json` 仍是 GitHub 直链，映射出的 Gitee 正式版直链在下次发版同步前为 404；按用户选择本轮不手动传资产，等下次正式版发布自动同步后生效。官网本地 `pnpm build` 通过，dist 未交付（CI 用 DOCS_BASE 重建）。未提交未推送。
+
+### 2026-12-16 批十一（iOS 底栏面板滚动卡顿优化）
+
+> 用户反馈 iOS 主题 bottomsheet 太卡、官方示例流畅。动手前用子代理对照 `source/Glasmio` 的 `GlasmioBottomSheet`（`IosSheets.kt`）+ 官方示例 `SheetsDemo`（`MainActivity.kt:2016`），定位三处根因：①项目 sheet content 用普通 `Column + verticalScroll(rememberScrollState())` 全量组合，官方用 `LazyColumn` 只组合可见项；②滚动进度 `derivedStateOf { scrollState.value }` 在组合期读，每帧把整表拉进重组，官方 `rememberGlasmioHeaderScrollEdgeState` 只在首项偏移越界时变；③content 外层 `.layerBackdrop(backdrop)` 把整棵列表录成采样层，官方只对顶栏录 `headerHeight + 48dp`。
+
+0. **不变的部分**：miuix 分支（`GlassBottomSheet`）与所有短面板（MCP 端口/令牌、miuix 调色盘）的 content 路径完全不动；App 根部共享 backdrop（`App.kt:1004` 的 `rememberIosBackdrop` + `trackBackdropPosition`）是官方 sample 同款全局注入，不是卡顿源，保留。
+1. **`component/GlassSheet.kt`**：新增可选 `lazyContent: (LazyListScope.() -> Unit)?` 参数，只 iOS 生效。iOS 分发拆两条私密实现：传了 `lazyContent` 走 `IosLazySheet`——`rememberLazyListState()` + 官方 `rememberGlasmioHeaderScrollEdgeState(listState)` + 标准 `LazyColumn`（0.1.6 aar 无 `GlasmioSheetCardList`，故直接用 LazyColumn），顶栏让位与调用方 contentPadding 合并成单一 `lazyPadding`，滚动复位 `scrollToItem(0)`；没传走原 `IosScrollSheet`（旧 `Column + verticalScroll` + 32dp 手写进度），短面板零改动。`Backdrop` 类型从 `glass.render.Backdrop` 正确导入。
+2. **`SnapshotSheet.kt` / `RescuePickSheet.kt`**：两张长列表面板给 `GlassSheet` 传 `lazyContent`——快照页 `shown.forEach { item { SnapshotRow(...) } }`、救砖页 `shown.forEachIndexed { item { SheetAction(...) } }`，空态各自 `item {}` 包裹；iOS 侧不再套 `.layerBackdrop(backdrop)`（标题栏玻璃读 App 根采样源）。**原 `content`（带 layerBackdrop）保留**给 miuix 分支消费，两套各走各的，互不影响。
+3. **主题色面板（`UiSettingsPage.kt:284 AccentColorSheet`）核查后不改**：本就是官方 `GlasmioBottomSheet` + `fitContent = true` + 固定色块网格、不滚动、无整棵列表 backdrop，已是官方最优形态；强行改 lazy 会因固定高度网格引入输入法/高度风险。用户「一起改」的诉求以「核查确认已最优、无需改」落地。
+4. **编译与打包**：`compileDebugKotlin` 与 `打App包.sh` 均通过，debug 包已交付。`update.md` **基于正式版**，而模糊特性、iOS 主题分支都是测试版引入——正式版用户感知不到针对它们的修复。故本批卡顿**不写任何条目**；并按用户纠正，把 latest 里所有 iOS 主题相关的「修复」条目一并清除（曾误加的「修复iOS面板滚动卡顿」，以及历史的「修复iOS主题色调色盘崩溃」「修复iOS增强救砖不弹窗」，共三处）。iOS 主题作为新特性仍保留在「新增」段的「新增 iOS 风格界面外壳」；另删「补充Glasmio开源许可」——Glasmio 即 iOS 主题原名称，同属测试版引入，用户判定无需写。未提交未推送。
+
+### 2026-12-16 批十二（iOS 快照页搜索按钮挪到右上并合进关闭胶囊）
+
+> 用户诉求：iOS 快照页的搜索按钮放到右上角关闭的左边，并像界面页右上角两按钮一样「组合成一个按钮」（一个胶囊里两个图标）。用子代理并行查了参考实现与官方约束。
+
+0. **改前**：`IosSheetHeader` 左上角 `navigation` 放「加号 + 搜索」两颗独立圆钮，右上角 `actions` 只有关闭。界面页右上角那个「两图标一胶囊」实为项目自绘 `SystemUiKillPill`（HomePage.kt:766，kyant `LiquidGlassPill` + `InteractiveHighlight` 落点分发）。
+1. **关键约束（子代理 javap 核实 0.1.6）**：`GlasmioSheetTopToolbar` 的 `actions` 是通用 `@Composable RowScope.() -> Unit`，且其内部委托 `GlasmioTopBar` 已把 actions 整体包进 `GlasmioToolbarActionGroup`（默认 `Merged`）——放两颗官方 `GlasmioSheetToolbarButton` 会自动融成一块胶囊。符合 UI.md「iOS 顶栏用官方 group、别自己凑坐标」，故**舍弃自绘胶囊方案，复用官方 Merged group**。
+2. **`ui/ios/IosSheetHeader.kt`**：搜索从 `navigation` 移到 `actions`、排在关闭左边；两颗都是 `GlasmioSheetToolbarButton`，由官方 group 融成一颗。搜索图标 20dp→18dp 与关闭对齐（同一胶囊内等大）。`navigation` 仅留加号。删无用 `Row`/`Text` import，同步 KDoc（标注搜索在右上、关闭左边）。`onSearch=null` 时（救砖页）actions 仅关闭一颗，仍为正常圆钮，无回归。
+3. **`SnapshotSheet.kt` 调用处未改**：仍传 `onSearch`/`onClose`，只是 header 内部改了摆放位置。
+4. **波及面**：仅 `IosSheetHeader` 一个组件、两个调用方（快照页传 onSearch、救砖页不传），miuix 分支完全不动。编译通过；纯 iOS 主题（测试版特性）UI 调整，`update.md` 不写条目。未提交未推送。
+
+### 2026-12-16 批十三（iOS 一级页顶栏抽成官方全局组件）
+
+> 用户诉求：上一批手搓的按钮合并 spring 动画不要了，直接对齐官方；且 iOS 顶栏收起成「小顶栏」的样式也没对齐官方；把顶栏抽成全局统一的一个，而非每页各写。
+
+0. **关键结论（子代理 javap 核实 0.1.6）**：项目导航是 miuix `NavDisplay`，不是官方 `GlasmioNavigationScaffold`，完整迁移官方导航会牵动预测返回/弹层/十几个二级页且 miuix 需分叉，风险大 → 与用户确认后选「外壳顶栏换官方组件」：保留 miuix 导航，只把底栏三页那份全局顶栏换成官方 `GlasmioTopBar`。二级页 `IosPage` 本就用官方顶栏，不动。
+1. **改前**：`ui/ios/IosShell.kt` 的 `IosTopBar` 是自绘 `Row + Text + graphicsLayer`（largeTitle 字号、alpha/scale 折叠、无 blur），与二级页官方顶栏样式不一致，即「小顶栏没对齐官方」；`App.kt` 的 `when(selected)` 三个分支各包一个 `GlasmioToolbarActionGroup`，切页时 group 实例重建、无成员增减动画，上一批手搓 `separationProgress` spring（参数恰与官方相同）试图补但方向错。
+2. **官方动画机制**：官方 `GlasmioTopBar` 的 `Default` 档内部自带常驻 `GlasmioToolbarActionGroup`，裸按钮通过 `LocalToolbarActionSeparation` 自动注册成员；切页只增减成员 → 官方 `calculateRuns()` 用 spring（damping .75 / stiffness 228.1，等同 UIKit `Spring(duration:.416,bounce:.25)`）自动做合并/分离。手搓纯属多余。
+3. **`ui/ios/IosShell.kt`**：`IosTopBar` 改为委托官方 `GlasmioTopBar`（`collapseProgressProvider` 驱动折叠），删掉全部自绘 Row/Text/graphicsLayer 与相关 import，参数 `titleProgress` 更名 `collapseProgress`。折叠样式（headline 标题淡入+blur 8dp+scale 0.92→1）与二级页 `IosPage` 完全一致。
+4. **`App.kt`**：删除手搓 `separationProgress`/`animateFloatAsState`/`spring` 全部代码；`titleProgress=` 改 `collapseProgress=`；`when(selected)` 三分支去掉自定义 `GlasmioToolbarActionGroup`，改为裸 `GlasmioIconButton` 直接放进官方顶栏 actions 槽；清理无用 import（`spring`/`animateFloatAsState`/`GlasmioToolbarActionGroup`）。
+5. **效果**：底栏三页与二级页顶栏统一到同一个官方组件；切页时按钮数量变化走官方合并动画，不再瞬现+延迟连接。编译通过。纯 iOS 主题（测试版特性）UI 调整，`update.md` 不写条目。未提交未推送。
+
+### 2026-12-16 批十四（修 iOS 快照进详情崩溃）
+
+> 改前读 `docs/app.md`、`GlassSheet.kt` 的 iOS 长列表面板、Glasmio 官方 `IosSheets.kt`（`SheetBodyColumn` 的 measurePolicy）与示例 `SheetsDemo`（`MainActivity.kt:2047`）。用户实机崩溃：`Vertically scrollable component was measured with an infinity maximum height constraints`（主界面 tab=组件，点快照列表 / 搜索结果进详情时崩）。仅 App 端 iOS 分支；模块端无改动。
+
+1. **根因**：`IosLazySheet`（`GlassSheet.kt`）的列表容器只写了 `Box(Modifier.fillMaxWidth())` + `LazyColumn(Modifier.fillMaxWidth())`，没锚定有界高度。官方 `SheetBodyColumn` 的 measurePolicy 对非 `weight` 子项在无界高度约束下直接传 `Constraints.Infinity`（`SheetBodyColumn.kt:84`）；进详情切 `view` → `scrollResetKey` 变化触发 `scrollToItem(0)` 重测时，LazyColumn 收到无穷高 → 抛异常。列表与搜索两条路都进同一详情、背后都是这块面板，故一起崩。
+2. **修复**：对齐官方 sheet 示例（`MainActivity.kt:2047-2049` 的 `Box(weight(1f)) + GlasmioSheetCardList(fillMaxSize())`）——`Box` 改 `Modifier.fillMaxWidth().weight(1f)`，`LazyColumn` 改 `Modifier.fillMaxSize()`。`weight` 让它作为 sheet body 的加权子项领到面板确定高度，LazyColumn 不再收到 Infinity。
+3. **日志口径**：崩溃源于 iOS 测试版引入的长列表面板（批十一卡顿优化），正式版用户看不到，按既定约定 `update.md` 不写条目。
+4. **验证**：`compileDebugKotlin` 与 `打App包.sh` 均通过，debug 包已交付实机验证——iOS 快照页点列表项 / 搜索结果进详情不再崩。未提交未推送。
+
+### 2026-12-16 批十五（iOS 一级页上官方导航脚手架，拿 1→2 按钮 morph）
+
+> 用户指出官方进出 lists 页右上角按钮 1↔2 有动画。改前读 `docs/app.md`、`App.kt` 的 `MainScaffold`、Glasmio 官方源码（`GlasmioNavigationScaffold.kt` / `navigation/GlasmioNavDisplay.kt` / `GlasmioNavHeaderMotion.kt`）与 demo `MainActivity.kt:380-720`，并用两个子代理并行核实 API 签名 + 一个子代理独立审查运行时正确性。仅 App 端 iOS 一级页；miuix 分支与所有二级页不动；模块端无改动。
+
+0. **关键结论**：之前（批十一）判断 `GlasmioToolbarActionGroup` 对成员增减无动画——对，但官方 lists 页看到的动画其实来自 `GlasmioNavigationScaffold` + `GlasmioNavHeaderMotion` + `GlasmioDecoratedNavDisplay` 的**跨页 header morph**（`GlasmioNavigationHeader` 按 source/target 的 `GlasmioHeaderAction.key/visualKey` 做 presence alpha + scale pulse + position kick）。当前项目的 `HorizontalPager` 不是导航栈，拿不到这个动画。用户明知要重构一级页导航主干仍确认「继续上脚手架」，按最小路径：只迁 iOS 一级页三 tab。
+1. **`App.kt` 状态层**：新增 `iosTabKeys/iosTabStacks/retainedIosTabKeys`（三 tab 各一条单元素栈，key 就是 0/1/2）、`iosHeaderMotion = GlasmioNavHeaderMotion(startTab){ (from,to)∈0..2 且不等→Tab }`、`selectIosTab`。切页 / jumpTab / Locate / 系统返回键的副作用按 `iosStyle` 分流：iOS 改 `selected`（activeEntries 跟着换），miuix 仍 `animateScrollToPage`。**外层 `NavigationBackHandler` 保留**（miuix 依赖；iOS 下 from 非主页 tab 回主页，与 NavDisplay 的 onBack 逻辑一致）；NavDisplay 传 `swipeBackEnabled=false`（一级页无 push/pop）。
+2. **`App.kt` 渲染层**：`pageContent(page)` 抽成局部 composable 供两分支复用。`iosStyle` 分支用 `GlasmioNavigationScaffold(motion, contentBackdrop=iosBackdrop, header=iosHeader)` + `GlasmioDecoratedNavDisplay<Int>(entries=tabEntries.getValue(selected), retainedTabKeys={0,1,2})`；每个 NavEntry 里 `pageContent(k) + GlasmioPageTitle(k)`。scaffold 给的 top padding 不叠加（展开态大标题从状态栏自排）；`contentBackdrop` 复用 `iosBackdrop`，外层 Kyant/miuix 两份 backdrop 留给弹层，不重复录制。删除旧独立 `IosTopBar` 顶栏块。
+3. **`iosHeader(tab)`**：三页 header spec——tab0 两颗（重启两段式 + 界面设置）、tab1/tab2 各一颗（配置 / 主题），每颗给稳定 `key` + `visualKey`；`scrollState = GlasmioHeaderScrollState(collapseProgress={iosTitleProgress})`。收起态 compact 标题交给 `GlasmioPageTitle`（alpha 走 `iosTitleProgress`：0 展开隐藏 / 1 收起显示），展开态大标题仍是各页 `ScrollPage.LargeTitle`，两者互补不重复。一级页无 leading → 官方默认左对齐，二级页有返回键自然居中（满足早前「一级小标题左对齐」诉求）。
+4. **独立审查结论（子代理）**：morph 不依赖 entries 共享元素（NavDisplay 靠 `motion.frame` 的 from/to + `operationFor` 驱动，`[0]→[1]` 无共享也判 Tab）；`retainedTabKeys={0,1,2}` 与 contentKey 语义一致、滚动位置可恢复；backdrop 无自采样递归；无死控件。低危提示：双返回处理器（已分析保留外层）、单份 `iosTitleProgress` 驱动所有 tab 标题（仅活动页可见，暂不致命）。
+5. **日志口径**：iOS 主题与 Glasmio 相关均为测试版引入，正式版用户感知不到，`update.md` 不写条目。
+6. **验证**：`compileDebugKotlin` 通过。需用户实机确认：①切 tab 时右上角按钮 1↔2 有官方 morph 动画；②返回键（非主页 tab 回主页、主页返回退出应用）正常；③弹层采样与快照页进详情不崩。未提交未推送。
+
+### 2026-12-17 批十六（修脚手架顶栏观感回归）
+
+> 用户实机反馈批十五两个问题：①顶栏效果不对、大标题→小标题动画不正常、顶栏模糊丢了；②界面页卡「正在校验模块 稍后再试」，只有进过音量键校验页后才开始校验。改前派子代理核对官方 demo 的标题/模糊机制与校验触发链，并核对本版层级/采样是否致命。仅 App 端；模块端不动。
+
+0. **顶栏回归根因**：批十五把标题拆成"页面 `ScrollPage.LargeTitle` 淡出 + entry 内 `GlasmioPageTitle` 淡入"两套——但 `GlasmioPageTitle` 只有 alpha 淡入、没有原 `IosTopBar`(`GlasmioTopBar`) 的 alpha+scale+blur 形变，且进度走 `iosTitleProgress` 外部异步转发，观感断裂；同时删掉旧 `progressiveBlurBackdrop` 后，自绘 ScrollPage 不补模糊、scaffold 也不自动画（官方模糊由页面的 `GlasmioPageBody(topBarBlurProgress)` 画），故模糊全丢。
+1. **顶栏修复（保住 morph）**：撤销 entry 内 `GlasmioPageTitle`；scaffold 的 `header` 仍只提供按钮（`iosHeader` 去掉 scrollState，title 仅占位不绘制）。在 scaffold 的 `content` lambda 内、NavDisplay 之后恢复批十四那套全局自绘顶栏：`progressiveBlurBackdrop(iosBackdrop, alpha={iosTitleProgress})` + `IosTopBar(title, collapseProgress=iosTitleProgress, actions={})`。actions 传空——按钮由 scaffold header 画，两者左右不重叠；层级在按钮 overlay 之下。子代理核对：标题形变/模糊/morph 三者可并存，不崩溃、不重复、无空采样；已记两个非阻塞点（模糊采样整屏 content 慢一帧；标题实际居中而非居左，长标题留意右侧按钮）。
+2. **校验卡住根因**：`stateLoaded` 由 App() 根部启动 effect 设置，git 对比确认本次迁移未改这段；"正在校验"=`!stateLoaded`。真正脆弱点：`Root.available()` 首次弹 su 授权会阻塞挂起，`stateLoaded=true` 排在它之后，授权没点/被挤后台时永远到不了，只能靠音量校验页 `onPassed→refresh()` 兜底——与用户现象吻合。
+3. **校验修复（已撤回，见批十七）**：当时给启动 effect 的 root 探测 + refresh 套了 `withTimeout(4000L)` + `runCatching` 兜底。用户随后自行定位到根因（澎湃OS主题正常、仅 iOS 主题复现，进音量校验页再返回才触发刷新），明确要求撤回——批十七已删除 `withTimeout` 及 import，启动校验逻辑恢复原样。此条仅作历史留档，代码已不含。
+4. **验证**：`compileDebugKotlin` 通过。需用户实机确认：①大标题→小标题形变过渡 + 顶栏滚动模糊恢复；②1↔2 按钮 morph 仍在。未提交未推送。
+
+### 2026-12-17 批十七（修 iOS 主题启动闪退：backdrop 自引用）
+
+> 用户实机反馈批十六那版（含校验 withTimeout）在 iOS 主题下启动直接闪退、无法打开应用，删 theme config 才进得去；贴出 native 日志 `Fatal signal 11 (SIGSEGV), code 2 (SEGV_ACCERR), in tid (RenderThread)`——是图形渲染线程 native 崩溃，Java 崩溃记录抓不到。改前派两个子代理分别核实 Glasmio backdrop 的 host/sample 机制与官方 demo 写法、以及回滚/最小改动可行性。仅 App 端；模块端不动。
+
+0. **撤回校验修改**：按用户要求删除批十六的 `withTimeout` 兜底及 import，启动 effect 恢复为 `rootOk=Root.available() → runCatching{refresh()} → stateLoaded=true`。用户已自定位校验根因，本批不再碰校验逻辑。
+1. **闪退根因**：批十六为恢复顶栏模糊，在 scaffold 的 `content` lambda 内画 `progressiveBlurBackdrop(iosBackdrop, alpha={iosTitleProgress})`——而 `iosBackdrop` 正是 scaffold 的 `contentBackdrop`，scaffold 内部正把整块 content（含这层模糊）录进 `iosBackdrop`。被录内容里的控件采样正在录自己的 backdrop → 官方明令禁止的 feedback loop（`docs/backdrop.md`：「Place glass outside the layer it samples」）→ RenderThread SIGSEGV。批十五能开、批十六采 `iosBackdrop` 即崩，时间线强佐证。
+2. **修复（独立 backdrop 隔离）**：新增 `iosTopBlurBackdrop = rememberIosBackdrop()`，专供顶栏模糊/标题玻璃采样；NavDisplay 用 `Box(Modifier.fillMaxSize().iosLayerBackdrop(iosTopBlurBackdrop))` 单独录页面内容，顶栏模糊层作为该宿主的**兄弟节点**采样 `iosTopBlurBackdrop`（`progressiveBlurBackdrop` + `IosTopBar` 不变）。这样采样源与被采样内容彻底分离，不再形成自引用；scaffold 仍用 `iosBackdrop` 录 content 供 header 按钮 morph 与底栏采样。`IosTopBar` 形变不依赖 backdrop、morph 不受影响。
+3. **子代理核对结论**：当前方案在机制上等同于官方 demo 的「glass 在采样层之外」，可止血；属可用但脆弱——`App.kt:1918` 那层 `IosGlassBackdrop provides iosBackdrop` 笼罩整块 content，若 NavDisplay 内有未覆盖该 Local 的 glasmio 玻璃控件会在 `iosTopBlurBackdrop` 录制树内回采 `iosBackdrop` 成环；当前三个一级页 iOS 下均用自有 backdrop（ScrollPage `showTopBar=false` 不画玻璃），暂不成环，故本批不动它以控制变量。真正官方解是把模糊移回各页 `GlasmioPageBody(topBarBlurProgress)`、去掉第二层全屏 backdrop，留待实机稳定后再评估。
+4. **验证**：`compileDebugKotlin` 通过。**尚未实机验证**——需用户确认：①iOS 主题能正常启动、不再闪退；②大标题→小标题形变 + 顶栏滚动模糊恢复；③1↔2 按钮 morph 仍在；④快照页进详情不崩。若仍闪退，优先回退批十五（能开、有 morph、顶栏观感回归），不再叠加图形层改动。未提交未推送。
+
+### 2026-12-17 批十八（修 iOS 校验卡住 + 移除 iOS 风格底栏 + 锁页官网入口）
+
+> 用户反馈三件事：①iOS 主题刚进主页一直卡「正在校验模块」，澎湃OS 正常；②已有完整 iOS 主题，删除澎湃OS 主题下的「iOS 底栏」及底栏模糊；③界面页锁定页锁图标下方加官网入口。改前派三个子代理分别核实校验卡住根因、iOS 底栏删除面、锁页与官网入口落点；用户确认「去掉 tab 缓存」+「彻底删除」。仅 App 端；模块端不动。
+
+0. **校验卡住根因**：不在 Root/校验逻辑（根部启动 effect `App.kt:745` 正常把 `stateLoaded` 置 true），而在 iOS 一级页传了 `retainedTabKeys`（`GlasmioNavDisplay.kt:637-658/917-920` 缓存 tab Scene，保留首次组合捕获 `stateLoaded=false` 的页面 lambda，状态翻转不刷新；进二级页把 MainScaffold 整体 dispose、返回重建缓存才恢复——正是「进音量校验页再返回才校验」的现象）。此前误判 Root 阻塞加的 `withTimeout` 已按用户要求撤回（批十七）。
+1. **修校验（去 tab 缓存）**：删 `retainedIosTabKeys` 定义、`GlasmioDecoratedNavDisplay` 的 `retainedTabKeys` 参数及相关注释；保留 `rememberDecoratedNavEntries` + `rememberSaveableStateHolderNavEntryDecorator`（官方默认空集走普通分支，saveable 状态仍托管）。代价：切 tab 后各页滚动位置不再保留（用户已知悉接受）。`stateLoaded/rootOk/state` 走正常重组读取最新值，不再被缓存 Scene 冻结。
+2. **移除澎湃OS 的 iOS 风格底栏（彻底删）**：`UiSettingsPage.kt` 删 `UiConfigState.iosBottomBar`/`enableBlur` 两字段及 KDoc、load/save 的 `ios_bottom_bar`/`enable_blur` 两个键、整个「底栏」设置块（iOS 底栏开关 + 底栏折射 AnimatedVisibility）；`App.kt` insets 条件 `iosStyle || iosBottomBar`→`iosStyle`、删 `else if (iosBottomBar) GlassBottomNav(...)` 分支与 import；`components/Common.kt` `standardBar` 判定去掉 `!iosBottomBar`、删 `iosBottomBar ->` 的 glass/frosted 分支与对应 import；`BottomBarMetrics.kt` 底栏高度固定为 `StandardBottomNavHeight`。`GlassBottomNav.kt` 的 `GlassBottomNav()` 组合函数删除（enableBlur 引用随之消失），但 `GlassNavItem` 数据类被 `App.kt`/`StandardBottomNav.kt` 使用而保留——文件精简到只剩 `GlassNavItem`。`LiquidBottomTabs`/`LiquidBottomTab`/`FrostedCapsule` 遂成无调用方孤儿，因在 `NOTICE.md` 标注为「移植中代码」且不影响用户可见功能，本批不删，留独立决定。三份采样源（kyant `backdrop` 给弹层、`standardBarBackdrop` 给标准底栏、`iosBackdrop`/`iosTopBlurBackdrop` 给 iOS 主题）均保留。
+3. **锁页官网入口**：`HomePage.kt` 的 `SystemUiLockedPage`（miuix/iOS 共用一套，在主题分支之前）在原因文案下加一行 primary 色可点文字 `t("访问官网了解更多","Visit our website")`，`Modifier.clickable` + `LocalUriHandler` + `runCatching { openUri("https://xkspeed.github.io/HyperMount/") }`，复用关于页官网地址与打开方式（无现成 URL 常量）。
+4. **日志口径**：校验属 iOS 主题（测试版特性）→`update.md` 不写；移除 iOS 底栏开关与锁页官网入口属正式版可见变化→`update.md` 分别记「移除 iOS 风格底栏选项」「新增锁定页官网入口」。
+5. **验证**：`compileDebugKotlin` 通过（编译期曾因 `GlassBottomNav.kt:47` 残留 `enableBlur` 引用失败，精简该文件后通过）。**尚未实机验证**——需用户确认：①iOS 刚进主页不再卡校验；②澎湃OS 设置页无 iOS 底栏/底栏折射两项、底栏为标准条；③锁页官网入口可点开官网；④批十七的 iOS 主题启动/顶栏/morph/快照详情无回归。未提交未推送。
+
+### 2026-12-17 批十九（修校验卡住真因 + 面板 Infinity 崩溃 + 删底栏孤儿组件）
+
+> 用户实机反馈批十八三个回归：①iOS 仍卡校验、必须进出音量校验页才恢复；②底栏三栏切换变右滑 Push、快切丢半截；③tab=组件时快照面板 `LazyColumn` 仍报 Infinity 高度崩溃。用户另确认删除底栏孤儿组件与移植参考。改前派三个子代理分别核实校验/动画取舍、崩溃面板、删除清单，并逐项读 Glasmio 源码（`GlasmioNavDisplay.kt` / `SheetBodyColumn.kt` / `IosSheets.kt`）确认机制。仅 App 端；模块端不动。
+
+0. **纠正批十八校验方案**：批十八去掉 `retainedTabKeys` 无效且引入动画回归。真因是 `stateLoaded`/`rootOk`/`state` 等是 `MainScaffold` 的**值参数**，被 NavEntry content lambda 捕获成快照值；无论 retained 还是 AnimatedContent 路径，缓存 Scene 都持有旧 lambda → 永久停在 `stateLoaded=false`，只有 push 二级页整体 dispose MainScaffold 再重建才刷新（=进出音量页恢复）。去掉 retained 不改变捕获问题。
+1. **校验修复（稳定状态注入）**：恢复 `retainedIosTabKeys`（三页 Scene 常驻、Tab 淡入淡出、快切不丢帧、header morph 保留）；在 `MainScaffold` 用 `rememberUpdatedState` 把 `state/stateLoaded/rootOk/busy/moduleLatest/latest/checkingUpdate` 包成稳定 State 引用（对象身份不变、`.value` 每次重组更新），`pageContent` 读 `.value`。缓存 Scene 是活跃组合，读 `.value` 订阅快照 → 状态翻转时重组读到最新值 → 彻底修掉卡校验。`onCollapse` 里的 `selected` 是 `by` 委托状态、读的是 `.value`，不受缓存影响，未包。
+2. **面板 Infinity 崩溃修复（三次定位，以字节码为准）**：真凶是**旧版把 LazyColumn 塞进 `Column(verticalScroll)`**——`verticalScroll` 给子项传 `Constraints.Infinity` → LazyColumn 崩，崩溃栈里的 `ScrollNode.measure` 就是它（不是 AAR sheet body）。前两次按本地 prerelease 源码的 `SheetBodyColumn` 推断「祖先传 Infinity、weight 失效、heightIn 兜底」全是错的前提：**线上依赖 `glasmio-ui:0.1.6` AAR 与本地源码不一致**（AAR 无 `SheetBodyColumn`、body 是标准 Column、无 verticalScroll），且 AAR sheet body 其实**有界**（measurePolicy 给 `maxHeight=surfaceHeight` 有限值）。最终修法：长列表已拆到独立的 `IosLazySheet`（content 是 `Box(fillMaxWidth().weight(1f)) { LazyColumn(fillMaxSize()) }`，对齐官方 demo SheetsDemo 的验证写法），全程不碰 verticalScroll。三种方案（原 weight / 中间 heightIn / BoxWithConstraints+height）在 AAR 有界 body 下都能 work，关键是**不能把 LazyColumn 放回 verticalScroll**。MIUIX 分支 content 普通 Column、`IosScrollSheet` 短面板均无 LazyColumn，未改。
+3. **删除底栏孤儿组件**：彻底删除无调用方的 `LiquidBottomTabs.kt`/`LiquidBottomTab.kt`/`FrostedCapsule.kt`/`DampedDragAnimation.kt` 及连锁孤儿 `WrapHighlightStyle.kt`/`BackdropAdaptiveLuminance.kt`/`LiquidBackdropLuminance.kt`（逐个核实零引用）；保留仍在用的 `NavIconTuning`/`GlassBlurStrength`/`DragGestureInspector`/`InteractiveHighlight`/`LiquidTopBarButton`/`LiquidGlassPill`。同步更新 `NOTICE.md` 的血缘/重写进度/文件对应表。
+4. **移植参考页未动**：用户提「第三方许可证也去掉」，但 `ThirdPartyLicensesPage` 的 12 条全是仍在用的真实依赖、无底栏组件条目；带 AndroidLiquidGlass 字样的是 `PortingReferencePage`，其血缘仍被在用的顶栏玻璃组件使用，删除会违反 Apache/AGPL 署名要求。已向用户说明、待其确认，本批不删。
+5. **日志口径**：三项均为 iOS 测试版特性或底层清理，正式版用户无新增可见变化 →`update.md` 不写条目（批十八已记的两条保留）。
+6. **验证**：`compileDebugKotlin` 全程通过。**尚未实机验证**——需用户确认：①iOS 刚进主页直接完成校验、不再需要进出音量页；②三栏切换恢复 Tab 淡入淡出、快切不丢帧、1↔2 按钮 morph 仍在；③快照面板不再 Infinity 崩溃；④锁页官网入口、澎湃OS 标准底栏无回归。未提交未推送。
+
+### 2026-12-17 批二十（iOS 锁定隐藏右上角按钮 + 松绑组件/设置页按钮 + 对齐返回键动画）
+
+> 用户反馈 iOS 主题三点：①界面页锁定时右上角按钮应隐藏；②组件页/设置页按钮不该被校验拦截；③按钮"无→有/有→无"要对齐 demo 左上角返回键的出现/消失动画。改前派两个子代理核实 header 显隐机制、presence 动画源码与纯状态切换触发链。仅 App 端 iOS header；模块端不动。
+
+0. **隐藏条件**：新增 `iosLocked = stateLoaded && rootOk==true && !iosModuleVerified`（`App.kt:1756`），严格等价 `HomePage.kt:171-177` 的 `lockReason != null`；校验中（`!stateLoaded`/无 root）不算锁定，按钮仍在场，避免「出现→消失→出现」。
+1. **隐藏写法（关键）**：`iosHeader` 的 `trailing` 改为 `if (tab==0 && iosLocked) emptyList() else listOf(GlasmioHeaderGroup(...))`（`App.kt:1855`）。必须整组移除 `emptyList()`——官方 `GlasmioNavigationScaffold` 的 group presence + layer visibility 动画认 `LayerKey`/group key；「保留 group 但清空 actions/content 或改 visualKey」会留下 visibility 在插值但 content 为空的层，正是用户说的「只有动画没有按钮」。子代理核实：`emptyList()` 走 group presence 淡出（spring ~0.416s），切到组件/设置页时整组淡入，与 demo 返回键（`MainActivity.kt:558-565`）同一套动画。
+2. **纯状态切换也有动画**：header lambda 在 overlay 每次重组都重算 spec（`GlasmioNavigationScaffold.kt:374-375`），`iosLocked` 是 `mutableStateOf` 派生值，锁定瞬间 signature 变化 → spring 淡出，无需额外触发导航。无需 beginNavigation（会干扰 body 转场）或写法 b（残留空玻璃层）。
+3. **松绑校验门槛**：组件页 `component-config`、设置页 `settings-theme` 的 onClick 去掉 `iosGuard()`，直接 `onOpenConfig()`/`onOpenUiSettings()`（`App.kt:1812/1826`）；界面页 `sysui-kill`/`sysui-interface` 保留 `iosGuard()`。校验门槛现在只约束界面页操作。
+4. **日志口径**：iOS 主题（测试版特性）UI 调整 →`update.md` 不写。
+5. **验证**：`compileDebugKotlin` 通过。动画机制已做源码级双重确认。**尚未实机验证**——需用户确认：①界面页锁定时右上角按钮淡出消失、切到组件/设置页淡入出现（对齐返回键动画）；②组件页配置 / 设置页主题按钮可点、不再被校验拦截；③锁定中出现按钮空转动画的问题消失。未提交未推送。
+
+### 2026-12-17 批二十一（修 iOS 快照详情弹窗 Infinity 崩溃：SnackbarHost 移出滚动列）
+
+> 用户实机反馈：iOS 主题下快照页点开二级界面（详情弹窗）直接崩溃，搜索结果进详情同样崩；贴出 02:28 新包当场 logcat，栈为 `IllegalStateException: Vertically scrollable component was measured with an infinity maximum height constraints`，落点在 `LazyList.measure`，外层 `DialogLayout → BoxWithConstraints → DrawBackdrop → Column(verticalScroll) → Box → Box → LazyColumn`。仅 App 端；模块端不动。
+
+0. **根因**：按栈逐帧还原——`DialogLayout → AlertSurface(玻璃) → Padding(8,8,8,24) → Column` 是 `GlasmioAlertDialog`；其内 `Column(fillMaxWidth + verticalScroll)` 是 `IosDialogs.kt` 的 `IosCenteredDialog`；再内 `Box(fillMaxWidth) → Box(padding×2, fillMaxWidth) → LazyColumn` 是 `SnapshotSheet` 详情弹窗 content 里的 `SheetFeedback` → miuix `SnackbarHost`（源码 `Snackbar.kt:272`：`Box { LazyColumn(reverseLayout=true) }`，即使没有提示也始终组合/测量）。`Column(verticalScroll)` 会给子项传 `Constraints.Infinity`，`SnackbarHost` 的 `LazyColumn` 一测就抛异常。此前误判的「旧包/缓存」「IosLazySheet 字节码」均已排除（新包 md5 一致、`IosLazySheet` 无 verticalScroll）。
+1. **改前**：`AppDialog` 只有 `content`；`IosCenteredDialog` 把 `content()` 整块包进 `Column(fillMaxWidth.verticalScroll)`，`SnapshotSheet` 详情对话框把 `SheetFeedback` 写在 content 最内层 `Box` 里，随 content 一起落进滚动列 → `SnackbarHost` 内 `LazyColumn` 拿无限高崩溃。提示条也无法在弹窗窗口内正常显示。
+2. **改后**：`AppDialog` / `IosCenteredDialog` / `MiuixDialog` 增加 `overlay: @Composable BoxScope.() -> Unit = {}` 插槽；iOS 分支渲染为 `Box(fillMaxWidth) { Column(fillMaxWidth.verticalScroll) { content() }; overlay() }`——浮层在滚动列**外面**，拿到弹窗有界高度；miuix 分支同样用 `Box` 包住原 `Column` 并把 `overlay()` 叠在最后。`SnapshotSheet` 详情对话框把 `SheetFeedback` 从 content 的 `Box` 里挪到 `overlay = { … }`，位置/内边距不变（`align(BottomCenter).padding(horizontal=16).padding(bottom=12)`）。
+3. **影响面**：只有 `SnapshotSheet` 用到了 `overlay`；`GlassSheet` 三处 `SheetFeedback` 本来就在滚动容器之外，未动。iOS 与澎湃OS 详情弹窗的提示条宿主均在各自窗口内、且在滚动列外，避免同类问题复发。
+4. **日志口径**：iOS 主题与相关弹窗重构均为测试版引入，正式版用户无感知 →`update.md` 不写条目。
+5. **验证**：`assembleDebug --offline` 通过。**尚未实机验证**——需用户确认：①iOS 主题快照页点列表项进详情不再崩溃、二级视图切换正常；②搜索弹窗点结果进详情同样不崩；③详情里「设为救砖 / 导出」提示条仍在弹窗底部显示。未提交未推送。
+
+### 2026-12-17 批二十二（iOS 一级页切 tab 保留小顶栏状态与顶部模糊）
+
+> 用户反馈：iOS 主题下设置页（一级页）往下拉进入小顶栏状态，切到组件页或界面页再回来，小顶栏状态和顶部模糊都丢了。仅 App 端；模块端不动。
+
+0. **根因**：三个一级页的滚动位置由 `retainedTabKeys` 保留，切回来时列表仍停在下方；但 `App.kt` 里 `iosTitleProgress`（0=展开 / 1=收起）是单一变量，且 `LaunchedEffect(selected) { iosTitleProgress = 0f }` 每次切 tab 都清零。同时 `onCollapse` 回调带 `if (page == selected)` 过滤，后台页进度被丢弃；回切时页面是 retained 的，`ScrollPage` 的 `LaunchedEffect(collapse)` 不会重新 emit，顶栏进度永远停在 0 → 大标题已滚走、小标题不出现、模糊不生效。
+1. **改前**：`iosTitleProgress` 单变量，切 tab 清零；`onCollapse` 仅当前页写入；顶栏标题/模糊读这个全局值。
+2. **改后**：`App.kt` 用 `iosTitleProgresses = remember { List(3) { mutableFloatStateOf(0f) } }` 按 tab 各存一份进度；`iosTitleProgress` 直接取 `iosTitleProgresses[selected].floatValue`；三个页面 `onCollapse = { p -> iosTitleProgresses[page].floatValue = p }` 不再按 selected 过滤（各写自己的槽位，互不干扰）；`LaunchedEffect(selected)` 只重置重启键确认（`iosKillArmed`），不再清顶栏进度。切页时取目标 tab 自己的进度：设置页收起态切到组件页（组件页未滚动）仍为展开态，切回设置页则按保存值恢复小顶栏与模糊。
+3. **日志口径**：iOS 主题为测试版特性，正式版用户无感知，`update.md` 不写条目。
+4. **验证**：`assembleDebug --offline` 通过。**尚未实机验证**——需用户确认：①设置页滚到小顶栏 → 切组件/界面页 → 切回，小顶栏与顶部模糊保留；②组件页未滚动时从设置页切过去，顶栏仍是展开态、无残留模糊。未提交未推送。

@@ -63,8 +63,6 @@ import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
 import com.xkspeed.HyperMount.ui.component.glass.bottomBarTopOffset
-import com.xkspeed.HyperMount.ui.component.glass.frostedCapsule
-import com.xkspeed.HyperMount.ui.component.glass.glassCapsule
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.ui.GlasmioButton
@@ -310,6 +308,7 @@ fun MiuixDialog(
     buttons: List<AppDialogButton> = emptyList(),
     dismissOnBackPress: Boolean = true,
     dismissOnClickOutside: Boolean = true,
+    overlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val glassBackdrop = LocalGlassBackdrop.current
@@ -324,28 +323,31 @@ fun MiuixDialog(
         title = title,
         summary = message,
     ) {
-        Column {
-            content()
-            if (buttons.isNotEmpty()) {
-                Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    buttons.forEachIndexed { index, button ->
-                        if (index > 0) Spacer(Modifier.width(12.dp))
-                        TextButton(
-                            text = button.label,
-                            onClick = button.onClick,
-                            enabled = button.enabled,
-                            modifier = Modifier.weight(1f),
-                            // miuix 习惯：只有「取消」用次级色，其余（含删除）都是主色按钮
-                            colors = if (button.role == AppDialogRole.Cancel) {
-                                ButtonDefaults.textButtonColors()
-                            } else {
-                                ButtonDefaults.textButtonColorsPrimary()
-                            },
-                        )
+        Box(Modifier.fillMaxWidth()) {
+            Column {
+                content()
+                if (buttons.isNotEmpty()) {
+                    Spacer(Modifier.height(20.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        buttons.forEachIndexed { index, button ->
+                            if (index > 0) Spacer(Modifier.width(12.dp))
+                            TextButton(
+                                text = button.label,
+                                onClick = button.onClick,
+                                enabled = button.enabled,
+                                modifier = Modifier.weight(1f),
+                                // miuix 习惯：只有「取消」用次级色，其余（含删除）都是主色按钮
+                                colors = if (button.role == AppDialogRole.Cancel) {
+                                    ButtonDefaults.textButtonColors()
+                                } else {
+                                    ButtonDefaults.textButtonColorsPrimary()
+                                },
+                            )
+                        }
                     }
                 }
             }
+            overlay()
         }
     }
 }
@@ -393,9 +395,8 @@ fun BackIcon(onClick: () -> Unit, modifier: Modifier = Modifier) {
  * 浮动在列表之上、底栏之上，不跟着列表滚：
  * - 位置相对**实测的底栏顶边**（[bottomBarTopOffset]）：标准条贴底、悬浮条还多一层 inset，
  *   写死 64/70 一换样式就错位
- * - 材质跟当前底栏走：标准底栏用实心 surfaceContainer（就是应用里其它卡片的颜色，
- *   背景是 surface，压上去才看得出是张卡）；液态胶囊底栏走 [glassCapsule] / [frostedCapsule]
- *   与底栏同一块料（玻璃开着是玻璃，关掉是磨砂）
+ * - 材质跟当前底栏走：iOS 主题走 Glasmio 玻璃胶囊，与底栏同一块料；
+ *   miuix 用实心 surfaceContainer（就是应用里其它卡片的颜色，背景是 surface，压上去才看得出是张卡）
  * - 拿不到 backdrop（安全模式 / 页面没给）时退回实心 surface 卡片
  *
  * 高度变化（按钮文案换行之类）不影响布局：列表的底部间距由调用方单独给。
@@ -431,7 +432,7 @@ fun BoxScope.BottomActions(
         // 内容拖到它旁边时分不清是列表卡片还是“开始测试”。照缓存页删除条的做法，
         // 在卡片底下垫一层「透明→页面背景」的渐变，把滚上来的内容压进背景。
         // 液态胶囊底栏/iOS 主题走的是玻璃胶囊，和列表卡片材质不同，不需要遮罩。
-        val standardBar = ThemeState.uiStyle != ThemeState.UI_STYLE_IOS && !UiConfigState.iosBottomBar
+        val standardBar = ThemeState.uiStyle != ThemeState.UI_STYLE_IOS
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -503,9 +504,8 @@ private enum class ActionTone { Accent, Danger }
 /**
  * 单张操作卡：材质跟着当前底栏走，看着才是同一套
  *
- * - 液态胶囊底栏：玻璃开着走 [glassCapsule]（blur 4dp + 折射透镜 + 内阴影，与底栏容器同参数）；
- *   玻璃关掉走 [frostedCapsule]（磨砂 12dp）。两者都带黑色环绕描边 + 白提亮高光
- * - 标准底栏：底栏是一条平面磨砂条，卡片就用应用里其它卡片的 surfaceContainer 实心
+ * - iOS 主题：Glasmio 玻璃胶囊 + 强调色文字，与底栏同一块料
+ * - miuix：用应用里其它卡片的 surfaceContainer 实心
  *   （页面底层是 surface，这里实心提一层才看得出是张卡；不能跟着底栏做半透明，
  *   深色下会和纯黑背景糊成一片，只剩文字悬空）
  */
@@ -519,8 +519,7 @@ private fun ActionCard(
     modifier: Modifier = Modifier,
 ) {
     // iOS 风格：和底栏同一块料 —— Glasmio 玻璃胶囊 + 强调色文字。
-    // miuix 那套 glassCapsule 是 kyant 采样的材质，与 iOS 底栏（GlasmioNavigationBar）不是同一套，
-    // 摆在一起会一块更实、一块更透。
+    // miuix 用 surfaceContainer 实心卡片，与 iOS 底栏（GlasmioNavigationBar）本就不是同一套材质。
     if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
         val colors = LocalGlassColors.current
         // 采样源用页面传下来的那份（ScrollPage 的列表层）：玻璃才会真模糊、
@@ -561,11 +560,6 @@ private fun ActionCard(
             .then(
                 when {
                     backdrop == null -> Modifier.background(solid, ActionCardShape)
-                    // 液态胶囊底栏：卡片用同一块料 —— 玻璃开着走玻璃（折射 + 同一套描边高光），
-                    // 关掉才退回磨砂
-                    UiConfigState.iosBottomBar ->
-                        if (UiConfigState.enableBlur) Modifier.glassCapsule(backdrop, ActionCardShape)
-                        else Modifier.frostedCapsule(backdrop, ActionCardShape)
                     // 标准底栏：实心卡片，不带描边与投影
                     else -> Modifier.background(solid, ActionCardShape)
                 }

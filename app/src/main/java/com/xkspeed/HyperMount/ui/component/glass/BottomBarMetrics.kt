@@ -10,7 +10,6 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.xkspeed.HyperMount.ui.UiConfigState
 import com.xkspeed.HyperMount.ui.util.stableNavigationBarHeight
 
 /**
@@ -41,6 +40,6 @@ fun Modifier.trackBottomBarTop(): Modifier {
 fun bottomBarTopOffset(): Dp {
     val measured = BottomBarMetrics.topFromBottom
     if (measured > 0.dp) return measured
-    val barHeight = if (UiConfigState.iosBottomBar) 70.dp else StandardBottomNavHeight
+    val barHeight = StandardBottomNavHeight
     return stableNavigationBarHeight() + barHeight
 }

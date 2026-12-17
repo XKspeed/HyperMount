@@ -2,11 +2,9 @@ package com.xkspeed.HyperMount.ui.ios
 
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
@@ -32,8 +30,9 @@ import top.yukonga.miuix.kmp.icon.symbol.Search
  * 位置、圆钮尺寸与按压表现都走官方示例那套（`Sheets` 页的 `Sheet`），
  * 不再自己算 20dp 内边距与 40dp 行高。
  *
- * @param onLeading 右侧第一颗圆钮（记录快照 / 关闭等），null 不画
- * @param onClose 右上角的叉，null 不画
+ * @param onLeading 左上角圆钮（记录快照 / 加号），null 不画
+ * @param onSearch 右上角搜索，排在关闭左边、与关闭融成同一颗胶囊；null 不画
+ * @param onClose 右上角关闭，胶囊最右格；null 不画
  */
 @Composable
 fun IosSheetHeader(
@@ -42,7 +41,7 @@ fun IosSheetHeader(
     leadingDescription: String = "",
     onLeading: (() -> Unit)? = null,
     onLeadingLongPress: (() -> Unit)? = null,
-    /** 左侧搜索按钮；null 不画。点开由调用方弹全屏浮动搜索 */
+    /** 右上角搜索按钮；null 不画。点开由调用方弹全屏浮动搜索 */
     onSearch: (() -> Unit)? = null,
     onClose: (() -> Unit)? = null,
     /** 图标长宽倍率：快照页用 1.5 把顶部图标放大 */
@@ -59,40 +58,40 @@ fun IosSheetHeader(
     Column(Modifier.fillMaxWidth()) {
         GlasmioSheetTopToolbar(
             title = title,
-            // 主操作（记录快照 / 加号）与搜索在左上角，叉在右上角，和示例 Sheet 的两端布局一致
+            // 主操作（记录快照 / 加号）在左上角。搜索挪到右上角、关闭的左边，
+            // 和关闭一起被官方 GlasmioToolbarActionGroup（Merged）融成一颗胶囊——
+            // 效果同界面页右上角那颗「两个图标一个按钮」，左右都不自己凑坐标。
             navigation = {
-                Row {
-                    if (onLeading != null && leadingIcon != null) {
-                        GlasmioSheetToolbarButton(
-                            onClick = onLeading,
-                            onLongClick = onLeadingLongPress,
-                            // 按住按钮拖动时不要让面板跟着走（官方 sheet 的拖动从标题行起算）
-                            modifier = Modifier.holdNoScroll(),
-                        ) {
-                            Icon(
-                                painter = leadingIcon,
-                                contentDescription = leadingDescription,
-                                tint = colors.content,
-                                modifier = Modifier.size(20.dp * iconScale),
-                            )
-                        }
-                    }
-                    if (onSearch != null) {
-                        GlasmioSheetToolbarButton(
-                            onClick = onSearch,
-                            modifier = Modifier.holdNoScroll(),
-                        ) {
-                            Icon(
-                                painter = symbolPainter(MiuixIcons.Symbol.Search),
-                                contentDescription = t("搜索", "Search"),
-                                tint = colors.content,
-                                modifier = Modifier.size(20.dp * iconScale),
-                            )
-                        }
+                if (onLeading != null && leadingIcon != null) {
+                    GlasmioSheetToolbarButton(
+                        onClick = onLeading,
+                        onLongClick = onLeadingLongPress,
+                        // 按住按钮拖动时不要让面板跟着走（官方 sheet 的拖动从标题行起算）
+                        modifier = Modifier.holdNoScroll(),
+                    ) {
+                        Icon(
+                            painter = leadingIcon,
+                            contentDescription = leadingDescription,
+                            tint = colors.content,
+                            modifier = Modifier.size(20.dp * iconScale),
+                        )
                     }
                 }
             },
             actions = {
+                if (onSearch != null) {
+                    GlasmioSheetToolbarButton(
+                        onClick = onSearch,
+                        modifier = Modifier.holdNoScroll(),
+                    ) {
+                        Icon(
+                            painter = symbolPainter(MiuixIcons.Symbol.Search),
+                            contentDescription = t("搜索", "Search"),
+                            tint = colors.content,
+                            modifier = Modifier.size(18.dp * iconScale),
+                        )
+                    }
+                }
                 if (onClose != null) {
                     GlasmioSheetToolbarButton(
                         onClick = onClose,

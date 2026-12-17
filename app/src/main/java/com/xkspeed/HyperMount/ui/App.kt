@@ -12,7 +12,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
-import androidx.compose.animation.Crossfade
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.blur
@@ -49,12 +48,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+// 官方导航脚手架：一级页三 tab 迁到 GlasmioDecoratedNavDisplay，拿跨页 header morph（1→2 按钮动画）
+import androidx.navigation3.runtime.NavEntry
+import androidx.navigation3.runtime.rememberDecoratedNavEntries
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationScaffold
+import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderSpec
+import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderGroup
+import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderAction
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationOperation
+import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioDecoratedNavDisplay
+import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavHeaderMotion
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -89,7 +102,6 @@ import com.xkspeed.HyperMount.i18n.AppLang
 import com.xkspeed.HyperMount.i18n.t
 import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop as kyantRememberLayerBackdrop
-import com.xkspeed.HyperMount.ui.component.glass.GlassBottomNav
 import com.xkspeed.HyperMount.ui.component.glass.GlassNavItem
 import com.xkspeed.HyperMount.ui.component.glass.StandardBottomNav
 import com.xkspeed.HyperMount.ui.component.glass.StandardBottomNavHeight
@@ -108,23 +120,21 @@ import com.xkspeed.HyperMount.ui.ios.AppDialogButton
 import com.xkspeed.HyperMount.ui.ios.AppDialogRole
 import com.xkspeed.HyperMount.ui.ios.IosBarCompactSize
 import com.xkspeed.HyperMount.ui.ios.IosBarWidthFraction
+import com.xkspeed.HyperMount.ui.ios.IosTopBar
 import com.xkspeed.HyperMount.ui.ios.rememberHyperMountIconResolver
 import com.xkspeed.HyperMount.ui.util.symbolPainter
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.Theme
-import com.xkspeed.HyperMount.ui.ios.IosTopBar
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as IosGlassBackdrop
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop as IosBlurBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
-import io.github.neoruaa.glasmio.glass.GlasmioToolbarActionGroup
 import io.github.neoruaa.glasmio.glass.progressiveBlurBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as iosLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberIosBackdrop
 import io.github.neoruaa.glasmio.icons.LocalGlasmioIconResolver
 import io.github.neoruaa.glasmio.icons.SfSymbol
-import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import com.xkspeed.HyperMount.ui.util.LocalIsWideScreen
@@ -1605,21 +1615,55 @@ private fun MainScaffold(
         )
     }
     val scope = rememberCoroutineScope()
+    // 两套 UI 一级页外壳不同：iOS 走官方导航脚手架（跨页 header morph 才有 1→2 按钮动画），
+    // miuix 保留原 HorizontalPager。提前到副作用之前，让切页 / 返回键 / Locate 按主题分流。
+    val iosStyle = ThemeState.uiStyle == ThemeState.UI_STYLE_IOS
+    // iOS 一级页导航：三个 tab 各一条单元素栈（没有一级页内的 push/pop）。
+    // 恢复 retainedTabKeys：三页 Scene 常驻，切页走官方 Tab 淡入淡出（不是右滑 Push）、快速连点不丢帧；
+    // 官方 morph 靠 headerMotion 的 frame 从 fromEntryKey 走到 toEntryKey 驱动。
+    val iosTabKeys = remember { listOf(0, 1, 2) }
+    val iosTabStacks = remember { iosTabKeys.associateWith { mutableStateListOf(it) } }
+    val retainedIosTabKeys = remember { iosTabKeys.toSet() }
+    // 缓存 Scene 会捕获首次组合时的值参数（stateLoaded=false 等），状态翻转后读到的还是旧值
+    // ——这正是「刚进主页卡校验、进出音量页才恢复」的根因。用 rememberUpdatedState 包成稳定
+    // State 引用（对象身份不变、.value 每次重组更新），缓存页重组时读 .value 即拿最新值。
+    val stateLive = rememberUpdatedState(state)
+    val stateLoadedLive = rememberUpdatedState(stateLoaded)
+    val rootOkLive = rememberUpdatedState(rootOk)
+    val busyLive = rememberUpdatedState(busy)
+    val moduleLatestLive = rememberUpdatedState(moduleLatest)
+    val latestLive = rememberUpdatedState(latest)
+    val checkingUpdateLive = rememberUpdatedState(checkingUpdate)
+    val iosHeaderMotion = remember {
+        GlasmioNavHeaderMotion(startTab) { from, to, pop ->
+            val f = from as? Int ?: -1
+            val t = to as? Int ?: -1
+            if (f in 0..2 && t in 0..2 && f != t) GlasmioNavigationOperation.Tab
+            else if (pop) GlasmioNavigationOperation.Pop
+            else GlasmioNavigationOperation.Push
+        }
+    }
+    // iOS 切页：只改 selected（activeEntries 跟着换），不动 pager。
+    fun selectIosTab(idx: Int) {
+        if (idx !in 0..2) return
+        selected = idx
+    }
 
     // 渲染阶段埋点：崩了能知道是第几个 tab / 哪一层出的问题
     LaunchedEffect(selected) {
         AppLog.stage("主界面 tab=${listOf("系统界面", "组件", "设置").getOrElse(selected) { "?" }}")
     }
 
-    // 用 settledPage（动画结束后的落点）而不是 currentPage：
+    // miuix：用 settledPage（动画结束后的落点）而不是 currentPage：
     // 底栏从「界面」点到「设置」时 currentPage 中途会路过 1（主页）
     // 若用它同步 selected 底栏会在动画中途跳到「主页」
-    // 反过来又触发一次 animateScrollToPage(1) —— 结果永远停在中间页
-    LaunchedEffect(pagerState.settledPage) {
-        selected = pagerState.settledPage
+    // iOS：selected 由底栏 / jumpTab / Locate 直接改，这里只负责记落点
+    LaunchedEffect(if (iosStyle) selected else pagerState.settledPage) {
+        val landed = if (iosStyle) selected else pagerState.settledPage
+        if (!iosStyle) selected = landed
         // 记住落点：下次冷启动直接回到这一页
-        if (UiConfigState.lastTab != pagerState.settledPage) {
-            UiConfigState.lastTab = pagerState.settledPage
+        if (UiConfigState.lastTab != landed) {
+            UiConfigState.lastTab = landed
             UiConfigState.save(context)
         }
     }
@@ -1627,28 +1671,31 @@ private fun MainScaffold(
     // 应用页误选系统界面包被拦下后 点弹窗里的「前往系统界面」直接切过去
     LaunchedEffect(jumpTab) {
         if (jumpTab < 0) return@LaunchedEffect
-        pagerState.animateScrollToPage(jumpTab)
+        if (iosStyle) selectIosTab(jumpTab) else pagerState.animateScrollToPage(jumpTab)
         onJumpTabConsumed()
     }
 
     // 系统返回键：不在主页时按返回 → 回到主页 而不是退出应用
-    // （底栏三页是同一个 pager 不是三条路由 所以要在这一层自己吃掉返回）
+    // （底栏三页无论 pager 还是导航栈都是同一层，在这一层自己吃掉返回）
     val mainBackState = rememberNavigationEventState(NavigationEventInfo.None)
     NavigationBackHandler(
         state = mainBackState,
-        isBackEnabled = pagerState.currentPage != HOME_PAGE,
-        onBackCompleted = { scope.launch { pagerState.animateScrollToPage(HOME_PAGE) } },
+        isBackEnabled = selected != HOME_PAGE,
+        onBackCompleted = {
+            if (iosStyle) selectIosTab(HOME_PAGE)
+            else scope.launch { pagerState.animateScrollToPage(HOME_PAGE) }
+        },
     )
 
     // 拦截提示里点了「去选择 / 去设置」：先切到那一页，页面自己滚到位再点亮卡片
     LaunchedEffect(Locate.pending) {
         val target = Locate.pending ?: return@LaunchedEffect
-        if (pagerState.settledPage != target.tab) {
-            pagerState.animateScrollToPage(target.tab)
+        if (selected != target.tab) {
+            if (iosStyle) selectIosTab(target.tab) else pagerState.animateScrollToPage(target.tab)
         }
     }
 
-    // 底栏采样源：kyant backdrop 采样整个页面内容（含滚动中的列表）
+    // 采样源：kyant backdrop 采样整个页面内容（含滚动中的列表），供根层弹层 OverlayHost 取样
     val surfaceColor = pageBackgroundColor()
     val backdrop = kyantRememberLayerBackdrop()
     // miuix 采样层：标准底栏的 textureBlur 和根层弹层的官方 glass 材质共用这一份。
@@ -1675,20 +1722,24 @@ private fun MainScaffold(
         // 两种底栏高度不同：标准条 64dp 贴底 液态玻璃悬浮条再加 6dp 呼吸，
         // 统一按实测的底栏顶边给内容留白，换样式不会差一截
         val pagePadding = PaddingValues(bottom = bottomBarTopOffset())
-        // iOS 风格：外壳换成底部的 compact tab bar + 顶部标题栏，页面自己的大标题收起
-        val iosStyle = ThemeState.uiStyle == ThemeState.UI_STYLE_IOS
-        // 主页内容采样层：只喂 iOS 底栏玻璃。弹层统一读 App 根部的 rootBlurBackdrop，
-        // 不在这里登记 —— 二级页打开弹层时主页已 dispose，登记那套会采到空/冻帧。
+        // 主页内容采样层：只喂 iOS 底栏玻璃 + scaffold header 按钮。弹层统一读 App 根部的 rootBlurBackdrop。
         val iosBackdrop = rememberIosBackdrop()
+        // 顶栏模糊/标题玻璃专用：只录页面内容，顶栏层在它的宿主之外采样。
+        // 绝不能复用 iosBackdrop——那是 scaffold 的 contentBackdrop（正录着含顶栏的整块 content），
+        // 复用会造成「被录内容里的组件采样正在录自己的 backdrop」→ 图形层自引用 → RenderThread SIGSEGV。
+        val iosTopBlurBackdrop = rememberIosBackdrop()
         // 底栏固定展开：不给它接滚动驱动，compactProgress 恒 0，
         // 尺寸/图标/选中态一直是撑开那一档
         val expandedBarProgress = remember { mutableFloatStateOf(0f) }
         // iOS 顶栏：大标题滚出后才显示标题（0 = 展开态 只有按钮，1 = 收起态 显示标题）
-        var iosTitleProgress by remember { mutableFloatStateOf(0f) }
+        // 三个一级页各自存一份进度：页面滚动位置由 retainedTabKeys 保留，切走再回来时
+        // 小顶栏与顶部模糊要跟着当前滚动位置恢复；切页时清零会让「停在下面」的页面
+        // 顶栏退回展开态且没有模糊。
+        val iosTitleProgresses = remember { List(3) { mutableFloatStateOf(0f) } }
+        val iosTitleProgress = iosTitleProgresses[selected.coerceIn(0, 2)].floatValue
         // iOS 顶栏重启键两段式确认：第一次点变勾，3 秒内不点自动退回，第二次点才真正重启
         var iosKillArmed by remember { mutableStateOf(false) }
         LaunchedEffect(selected) {
-            iosTitleProgress = 0f
             iosKillArmed = false
         }
         LaunchedEffect(iosKillArmed) {
@@ -1701,6 +1752,11 @@ private fun MainScaffold(
         val iosModuleVerified = stateLoaded && rootOk == true &&
             state.version.isNotBlank() &&
             state.moduleAuthor.equals("Xkspeed", ignoreCase = true)
+        // 界面页锁定态，严格对齐 HomePage 的 lockReason（174-177 行）：只有校验结束、拿到 root、
+        // 且确认无模块 / 作者非 XKspeed 才算锁定。校验中（!stateLoaded / 无 root）不算——那时页面
+        // 仍正常显示、操作靠 toast 拦截，按钮应在场，不能经历「出现→消失→出现」。
+        // 锁定时隐藏界面页右上角整组按钮，走官方 group presence 淡出，切到组件/设置页再淡入。
+        val iosLocked = stateLoaded && rootOk == true && !iosModuleVerified
         fun iosGuard(): Boolean {
             if (iosModuleVerified) return false
             toast(
@@ -1710,87 +1766,267 @@ private fun MainScaffold(
             )
             return true
         }
+
+        // 官方 header 的每个按钮都要稳定 key + visualKey：morph 靠它们认出「同一个按钮」跨页插值。
+        // tab 0 两颗（重启 + 界面设置）、tab 1/2 各一颗，切页时官方 group 做 1↔2 的 presence/scale/位移动画。
+        // 校验门槛只约束界面页（tab0）的操作：组件页配置、设置页主题入口不涉及模块校验，直接放行。
+        // 这里只提供按钮；标题与折叠动画交给下面的全局自绘顶栏（GlasmioTopBar 形变 + blur），
+        // 所以 header spec 不接 scrollState（那是 GlasmioPageTitle 才读的）。
+        fun iosHeader(tab: Int): GlasmioHeaderSpec {
+            val actions = when (tab) {
+                0 -> listOf(
+                    GlasmioHeaderAction(
+                        key = "sysui-kill",
+                        visualKey = if (iosKillArmed) "armed" else "idle",
+                        contentDescription = t("强制重启", "Force restart"),
+                        onClick = {
+                            if (iosGuard()) return@GlasmioHeaderAction
+                            if (rootOk != true) {
+                                toast(context, t("还没拿到 root 权限", "Root access not granted yet"))
+                                return@GlasmioHeaderAction
+                            }
+                            if (!iosKillArmed) {
+                                iosKillArmed = true
+                                return@GlasmioHeaderAction
+                            }
+                            iosKillArmed = false
+                            scope.launch(Dispatchers.IO) {
+                                Root.exec("killall com.android.systemui 2>/dev/null")
+                            }
+                        },
+                    ) {
+                        IosKillConfirmIcon(armed = iosKillArmed, iconSize = IosTopBarPillIconSize)
+                    },
+                    GlasmioHeaderAction(
+                        key = "sysui-interface",
+                        visualKey = "sysui-interface",
+                        contentDescription = t("界面设置", "Interface settings"),
+                        onClick = {
+                            iosKillArmed = false
+                            if (!iosGuard()) onOpenInterfaceSettings()
+                        },
+                    ) {
+                        Icon(
+                            painter = symbolPainter(MiuixIcons.Symbol.Settings),
+                            contentDescription = null,
+                            modifier = Modifier.size(IosTopBarPillIconSize),
+                        )
+                    },
+                )
+                1 -> listOf(
+                    GlasmioHeaderAction(
+                        key = "component-config",
+                        visualKey = "component-config",
+                        contentDescription = t("配置", "Config"),
+                        // 组件页配置不涉及模块校验，直接放行
+                        onClick = { onOpenConfig() },
+                    ) {
+                        Icon(
+                            painter = symbolPainter(MiuixIcons.Symbol.Settings),
+                            contentDescription = null,
+                            modifier = Modifier.size(IosTopBarConfigIconSize),
+                        )
+                    },
+                )
+                else -> listOf(
+                    GlasmioHeaderAction(
+                        key = "settings-theme",
+                        visualKey = "settings-theme",
+                        contentDescription = t("界面与主题", "Interface & theme"),
+                        // 设置页主题入口不涉及模块校验，直接放行
+                        onClick = { onOpenUiSettings() },
+                    ) {
+                        Icon(
+                            painter = symbolPainter(MiuixIcons.Symbol.Theme),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(IosTopBarThemeIconSize)
+                                .offset(
+                                    x = TopBarTuning.actionOffsetX.dp,
+                                    y = TopBarTuning.actionOffsetY.dp,
+                                ),
+                        )
+                    },
+                )
+            }
+            return GlasmioHeaderSpec(
+                title = when (tab) {
+                    0 -> t("系统界面", "System UI")
+                    1 -> t("组件", "Component")
+                    else -> t("设置", "Settings")
+                },
+                // 标题由全局自绘顶栏画，footer morph 只看 leading/trailing，title 仅占位不显示。
+                // 界面页锁定（iosLocked）时整组移除 → 官方 group presence + layer visibility 淡出，
+                // 与 demo 左上角返回键出现/消失同一套动画；切到组件/设置页时整组存在 → 淡入。
+                // 必须是 emptyList()（整组消失），不能用空 actions 或空 content——那会留下「动画在跑但没有按钮」的空层。
+                trailing = if (tab == 0 && iosLocked) emptyList()
+                           else listOf(GlasmioHeaderGroup(key = "primary", actions = actions)),
+            )
+        }
         Box(
             Modifier
                 .fillMaxSize()
                 .background(surfaceColor),
         ) {
-            // 采样层只包住页面内容 底栏必须放在这个 Box 之外 ——
-            // 否则底栏自己被录进它要采样的那一层 形成自采样递归 绘制时直接崩
-            // （Sonify 的 NavPageVisual / NavBottomVisual 同样是两个平级节点 ）
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .kyantLayerBackdrop(backdrop)
-                    .then(
-                        if (standardBarBackdrop != null) Modifier.layerBackdrop(standardBarBackdrop)
-                        else Modifier,
+            // 三个一级页内容：miuix 走 HorizontalPager，iOS 走官方 NavDisplay entry（各自保留滚动状态）。
+            // 大标题与收起态标题都由各页 ScrollPage.LargeTitle + 全局自绘顶栏画，与批十四观感一致。
+            @Composable
+            fun pageContent(page: Int) {
+                when (page) {
+                    // 界面：选救砖 / 待测 与启动测试
+                    0 -> HomePage(
+                        padding = pagePadding,
+                        // iOS 下大标题保留（它是顶栏的展开态），只把折叠顶栏交给外壳
+                        showTopBar = !iosStyle,
+                        iosTitle = iosStyle,
+                        onCollapse = if (iosStyle) { p -> iosTitleProgresses[page].floatValue = p } else null,
+                        state = stateLive.value,
+                        stateLoaded = stateLoadedLive.value,
+                        rootOk = rootOkLive.value,
+                        busy = busyLive.value,
+                        moduleLatest = moduleLatestLive.value,
+                        onOpenAbout = onOpenAbout,
+                        onPickRescue = onPickRescue,
+                        onPickTarget = onPickTarget,
+                        onStart = onStart,
+                        onStop = onStop,
+                        onOpenSettings = onOpenInterfaceSettings,
+                        onOpenVolumeCheck = onOpenVolumeCheck,
+                        onExportModule = onExportModule,
                     )
-                    // iOS tab bar 的采样层与滚动收起：只录内容，底栏在它外面
-                    .then(if (iosStyle) Modifier.iosLayerBackdrop(iosBackdrop) else Modifier),
-            ) {
-                // 只认底栏切页：左右滑动会把「主页」误带到设置/界面
-                // userScrollEnabled=false 只关手势 底栏的 animateScrollToPage 照常走
-                HorizontalPager(
-                    state = pagerState,
-                    beyondViewportPageCount = 1,
-                    userScrollEnabled = false,
-                    modifier = Modifier.fillMaxSize(),
-                ) { page ->
-                    when (page) {
-                        // 界面：选救砖 / 待测 与启动测试
-                        0 -> HomePage(
-                            padding = pagePadding,
-                            // iOS 下大标题保留（它是顶栏的展开态），只把折叠顶栏交给外壳
-                            showTopBar = !iosStyle,
-                            iosTitle = iosStyle,
-                            onCollapse = if (iosStyle) { p -> if (page == selected) iosTitleProgress = p } else null,
-                            state = state,
-                            stateLoaded = stateLoaded,
-                            rootOk = rootOk,
-                            busy = busy,
-                            moduleLatest = moduleLatest,
-                            onOpenAbout = onOpenAbout,
-                            onPickRescue = onPickRescue,
-                            onPickTarget = onPickTarget,
-                            onStart = onStart,
-                            onStop = onStop,
-                            onOpenSettings = onOpenInterfaceSettings,
-                            onOpenVolumeCheck = onOpenVolumeCheck,
-                            onExportModule = onExportModule,
-                        )
 
-                        // 主页：自己的测试脚本 自带开抓与自动回滚 不碰模块守护
-                        1 -> MainPage(
-                            padding = pagePadding,
-                            showTopBar = !iosStyle,
-                            iosTitle = iosStyle,
-                            onCollapse = if (iosStyle) { p -> if (page == selected) iosTitleProgress = p } else null,
-                            state = state,
-                            rootOk = rootOk,
-                            latest = latest,
-                            onOpenAbout = onOpenAbout,
-                            onPickTarget = onPickMainTarget,
-                            onOpenConfig = onOpenConfig,
-                        )
+                    // 主页：自己的测试脚本 自带开抓与自动回滚 不碰模块守护
+                    1 -> MainPage(
+                        padding = pagePadding,
+                        showTopBar = !iosStyle,
+                        iosTitle = iosStyle,
+                        onCollapse = if (iosStyle) { p -> iosTitleProgresses[page].floatValue = p } else null,
+                        state = stateLive.value,
+                        rootOk = rootOkLive.value,
+                        latest = latestLive.value,
+                        onOpenAbout = onOpenAbout,
+                        onPickTarget = onPickMainTarget,
+                        onOpenConfig = onOpenConfig,
+                    )
 
-                        // 设置：运行 / 自动救砖 / 外观 / 调试 / 关于入口
-                        else -> SettingsPage(
-                            padding = pagePadding,
-                            showTopBar = !iosStyle,
-                            iosTitle = iosStyle,
-                            onCollapse = if (iosStyle) { p -> if (page == selected) iosTitleProgress = p } else null,
-                            state = state,
-                            onSetConf = onSetConf,
-                            onOpenUiSettings = onOpenUiSettings,
-                            onOpenDebug = onOpenDebug,
-                            onOpenCache = onOpenCache,
-                            onOpenMcp = onOpenMcp,
-                            onOpenAbout = onOpenAbout,
-                            onCheckUpdate = onCheckUpdate,
-                            checkingUpdate = checkingUpdate,
-                        )
+                    // 设置：运行 / 自动救砖 / 外观 / 调试 / 关于入口
+                    else -> SettingsPage(
+                        padding = pagePadding,
+                        showTopBar = !iosStyle,
+                        iosTitle = iosStyle,
+                        onCollapse = if (iosStyle) { p -> iosTitleProgresses[page].floatValue = p } else null,
+                        state = stateLive.value,
+                        onSetConf = onSetConf,
+                        onOpenUiSettings = onOpenUiSettings,
+                        onOpenDebug = onOpenDebug,
+                        onOpenCache = onOpenCache,
+                        onOpenMcp = onOpenMcp,
+                        onOpenAbout = onOpenAbout,
+                        onCheckUpdate = onCheckUpdate,
+                        checkingUpdate = checkingUpdateLive.value,
+                    )
+                }
+            }
+
+            if (iosStyle) {
+                // iOS 一级页：官方导航脚手架。顶栏按钮的 1↔2 morph 由 scaffold 的 header + 共用 headerMotion 驱动。
+                // 采样层：kyant / miuix 两份留给根层弹层；iosBackdrop 交给 scaffold 内部录，避免同一内容被录两次。
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .kyantLayerBackdrop(backdrop)
+                        .then(
+                            if (standardBarBackdrop != null) Modifier.layerBackdrop(standardBarBackdrop)
+                            else Modifier,
+                        ),
+                ) {
+                    CompositionLocalProvider(IosGlassBackdrop provides iosBackdrop) {
+                        GlasmioNavigationScaffold(
+                            motion = iosHeaderMotion,
+                            contentBackdrop = iosBackdrop,
+                            header = { entryKey -> iosHeader(entryKey as Int) },
+                        ) { _ ->
+                            // 页面内容宿主：iosTopBlurBackdrop 只录这一块（不含顶栏层），
+                            // 供下面的顶栏模糊采样。绝不采 scaffold 的 iosBackdrop，避免图形层自引用崩溃。
+                            Box(Modifier.fillMaxSize().iosLayerBackdrop(iosTopBlurBackdrop)) {
+                                // scaffold 给的 top padding 不叠加：展开态大标题从状态栏自己起排，
+                                // 叠加 72dp 会把整块大标题顶下去；收起态标题由下面自绘顶栏在顶栏位画。
+                                val tabEntries = iosTabKeys.associateWith { tab ->
+                                    key(tab) {
+                                        rememberDecoratedNavEntries(
+                                            backStack = iosTabStacks.getValue(tab),
+                                            entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
+                                        ) { k ->
+                                            NavEntry(key = k, contentKey = k) {
+                                                // 只放页面：大标题 / 收起态标题 / 模糊都交给下面那层全局自绘顶栏，
+                                                // 不用 GlasmioPageTitle（它只做 alpha 淡入、没有形变，观感与批十四不一致）
+                                                pageContent(k)
+                                            }
+                                        }
+                                    }
+                                }
+                                GlasmioDecoratedNavDisplay<Int>(
+                                    entries = tabEntries.getValue(selected),
+                                    motion = iosHeaderMotion,
+                                    modifier = Modifier.fillMaxSize(),
+                                    retainedTabKeys = retainedIosTabKeys,
+                                    onBack = { if (selected != HOME_PAGE) selectIosTab(HOME_PAGE) },
+                                    swipeBackEnabled = false,
+                                )
+                            }
+
+                            // 全局顶栏（与批十四一致）：收起态标题走 GlasmioTopBar 的 alpha+scale+blur 形变，
+                            // 下面铺 progressiveBlurBackdrop 盖住滚动内容；actions 传空——按钮由 scaffold header 画（保 morph）。
+                            // 关键：采样 iosTopBlurBackdrop（上面的宿主），且顶栏层在宿主之外 → 无自引用。
+                            CompositionLocalProvider(IosGlassBackdrop provides iosTopBlurBackdrop) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth(),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .matchParentSize()
+                                            .progressiveBlurBackdrop(
+                                                backdrop = iosTopBlurBackdrop,
+                                                active = true,
+                                                alpha = { iosTitleProgress },
+                                                bottomEdge = false,
+                                            ),
+                                    )
+                                    Box(Modifier.stableStatusBarsPadding()) {
+                                        IosTopBar(
+                                            title = when (selected) {
+                                                0 -> t("系统界面", "System UI")
+                                                1 -> t("组件", "Component")
+                                                else -> t("设置", "Settings")
+                                            },
+                                            collapseProgress = iosTitleProgress,
+                                            actions = {},
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
+            } else {
+                // miuix 原样：HorizontalPager，只认底栏切页；左右滑动不带页面
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .kyantLayerBackdrop(backdrop)
+                        .then(
+                            if (standardBarBackdrop != null) Modifier.layerBackdrop(standardBarBackdrop)
+                            else Modifier,
+                        ),
+                ) {
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        userScrollEnabled = false,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { page -> pageContent(page) }
                 }
             }
 
@@ -1804,7 +2040,7 @@ private fun MainScaffold(
                     .fillMaxWidth()
                     .trackBottomBarTop()
                     .then(
-                        if (iosStyle || UiConfigState.iosBottomBar) Modifier.stableNavigationBarsPadding()
+                        if (iosStyle) Modifier.stableNavigationBarsPadding()
                         else Modifier,
                     ),
                 contentAlignment = Alignment.BottomCenter,
@@ -1817,10 +2053,7 @@ private fun MainScaffold(
                         GlasmioNavigationBar(
                             items = iosTabItems,
                             selectedKey = selected,
-                            onSelected = { idx ->
-                                selected = idx
-                                scope.launch { pagerState.animateScrollToPage(idx) }
-                            },
+                            onSelected = { idx -> selectIosTab(idx) },
                             // 不接滚动驱动：进度恒 0，永远是撑开态
                             onExpand = {},
                             compactProgress = expandedBarProgress,
@@ -1831,16 +2064,6 @@ private fun MainScaffold(
                                 .padding(bottom = 8.dp),
                         )
                     }
-                } else if (UiConfigState.iosBottomBar) {
-                    GlassBottomNav(
-                        selectedIndex = { selected },
-                        onTabSelected = { idx ->
-                            selected = idx
-                            scope.launch { pagerState.animateScrollToPage(idx) }
-                        },
-                        items = navItems,
-                        backdrop = backdrop,
-                    )
                 } else {
                     StandardBottomNav(
                         selectedIndex = { selected },
@@ -1854,113 +2077,9 @@ private fun MainScaffold(
                 }
             }
 
-            // iOS 顶栏：标题 + 页面动作，下面铺一层渐进模糊盖住滚动内容
-            if (iosStyle) {
-                CompositionLocalProvider(IosGlassBackdrop provides iosBackdrop) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth(),
-                    ) {
-                        // 模糊层按「状态栏 + 54dp 顶栏」整高铺：
-                        // 只铺 54dp 的话，内容从状态栏底下滚过去是没糊的，会透出一条生图
-                        Box(
-                            Modifier
-                                .matchParentSize()
-                                .progressiveBlurBackdrop(
-                                    backdrop = iosBackdrop,
-                                    active = true,
-                                    // 展开态顶栏透明，滚起来才出现模糊
-                                    alpha = { iosTitleProgress },
-                                    bottomEdge = false,
-                                ),
-                        )
-                        // 顶栏（含右上角按钮）按持久化状态栏高度下推：
-                        // 多任务 / 状态栏临时隐藏时不跟着归零，按钮不会往上跳
-                        Box(Modifier.stableStatusBarsPadding()) {
-                        IosTopBar(
-                            title = when (selected) {
-                                0 -> t("系统界面", "System UI")
-                                1 -> t("组件", "Component")
-                                else -> t("设置", "Settings")
-                            },
-                            // 标题按收起进度淡入：展开态只留按钮，滚上去才出现 compact 大标题
-                            titleProgress = iosTitleProgress,
-                        ) {
-                                when (selected) {
-                                    // 系统界面：强制重启 + 界面设置
-                                    // 两颗按钮放进同一个 ActionGroup，共用一块胶囊（不是两个圆）
-                                    0 -> GlasmioToolbarActionGroup {
-                                        GlasmioIconButton(size = 44.dp, onClick = {
-                                            if (iosGuard()) return@GlasmioIconButton
-                                            if (rootOk != true) {
-                                                toast(context, t("还没拿到 root 权限", "Root access not granted yet"))
-                                                return@GlasmioIconButton
-                                            }
-                                            // 两段式：第一次点只变勾，第二次点才真正重启
-                                            if (!iosKillArmed) {
-                                                iosKillArmed = true
-                                                return@GlasmioIconButton
-                                            }
-                                            iosKillArmed = false
-                                            scope.launch(Dispatchers.IO) {
-                                                Root.exec("killall com.android.systemui 2>/dev/null")
-                                            }
-                                        }) {
-                                            // 与 HyperOS（miuix）那颗胶囊同一套两段式动画：
-                                            // 图标缩小 + 糊掉淡出，勾从中心反相放大出现；
-                                            // 不用 Crossfade —— 那个只是原地叠一层淡入，看着像硬切
-                                            IosKillConfirmIcon(
-                                                armed = iosKillArmed,
-                                                iconSize = IosTopBarPillIconSize,
-                                            )
-                                        }
-                                        GlasmioIconButton(size = 44.dp, onClick = {
-                                            iosKillArmed = false
-                                            if (iosGuard()) return@GlasmioIconButton
-                                            onOpenInterfaceSettings()
-                                        }) {
-                                            Icon(
-                                                painter = symbolPainter(MiuixIcons.Symbol.Settings),
-                                                contentDescription = t("界面设置", "Interface settings"),
-                                                modifier = Modifier.size(IosTopBarPillIconSize),
-                                            )
-                                        }
-                                    }
-                                    // 主页/组件：配置入口（抓取时长 / 日志大小判定）
-                                    // 这一页 showTopBar=false，ScrollPage 自带顶栏不渲染，
-                                    // 齿轮只能挂在外壳顶栏上，否则 iOS 下没入口
-                                    1 -> GlasmioToolbarActionGroup {
-                                        GlasmioIconButton(size = 44.dp, onClick = onOpenConfig) {
-                                            Icon(
-                                                painter = symbolPainter(MiuixIcons.Symbol.Settings),
-                                                contentDescription = t("配置", "Config"),
-                                                modifier = Modifier.size(IosTopBarConfigIconSize),
-                                            )
-                                        }
-                                    }
-                                    // 设置：主题入口（原来挂在右上角那颗圆钮）
-                                    2 -> GlasmioToolbarActionGroup {
-                                        GlasmioIconButton(size = 44.dp, onClick = onOpenUiSettings) {
-                                            Icon(
-                                                painter = symbolPainter(MiuixIcons.Symbol.Theme),
-                                                contentDescription = t("界面与主题", "Interface & theme"),
-                                                modifier = Modifier
-                                                    .size(IosTopBarThemeIconSize)
-                                                    .offset(
-                                                        x = TopBarTuning.actionOffsetX.dp,
-                                                        y = TopBarTuning.actionOffsetY.dp,
-                                                    ),
-                                            )
-                                        }
-                                    }
-                                    else -> Unit
-                                }
-                        }
-                        }
-                    }
-                }
-            }
+            // iOS 顶栏已上移到 GlasmioNavigationScaffold 的 header（iosHeader）：
+            // 按钮 morph + 收起态标题都由官方脚手架统一画，这里不再自绘 IosTopBar。
+            // 顶栏滚动模糊由各页 GlasmioPageBody / ScrollPage 负责（scaffold content 铺的 backdrop 已含采样）。
 
             // 提示条：贴在悬浮底栏 + 操作卡上方 8dp，宽度整行、库自带样式。
             // 面板开着时这处自动退场，由面板窗口里那份接力（页面这层压不过面板的 window）

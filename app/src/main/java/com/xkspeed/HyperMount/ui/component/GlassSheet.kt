@@ -8,11 +8,15 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -24,10 +28,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.xkspeed.HyperMount.ThemeState
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import com.xkspeed.HyperMount.ui.SheetFeedback
@@ -82,6 +91,12 @@ fun GlassSheet(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     scrollResetKey: Any? = null,
     bottomBar: (@Composable () -> Unit)? = null,
+    /**
+     * iOS 长列表专用：用官方 LazyColumn + 绘制阶段读滚动进度，滚动只重组可见项。
+     * 传了它就用它替代 [content]（仅 iOS 生效；miuix 仍消费 content）。
+     * 短面板（输入框 / 固定 grid）不要传，继续用 content，避免 LazyColumn 高度问题。
+     */
+    lazyContent: (LazyListScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
@@ -93,6 +108,7 @@ fun GlassSheet(
             contentPadding = contentPadding,
             scrollResetKey = scrollResetKey,
             bottomBar = bottomBar,
+            lazyContent = lazyContent,
             content = content,
         )
         return
@@ -185,14 +201,133 @@ private fun IosGlassSheet(
     contentPadding: PaddingValues,
     scrollResetKey: Any?,
     bottomBar: (@Composable () -> Unit)?,
+    lazyContent: (LazyListScope.() -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    // 采样源由 App 根布局统一注入（持续录制 + track 位置的共享 backdrop，可跨窗口采样），
-    // 不再各自造纯色画布
+    // 采样源由 App 根布局统一注入（持续录制 + track 位置的共享 backdrop，可跨窗口采样）。
     val backdrop = LocalBlurBackdrop.current
+
+    DisposableEffect(show) {
+        if (show) UiFeedback.onSheetShown()
+        onDispose { if (show) UiFeedback.onSheetHidden() }
+    }
+
+    if (lazyContent != null) {
+        IosLazySheet(
+            show = show,
+            onDismissRequest = onDismissRequest,
+            title = title,
+            header = header,
+            contentPadding = contentPadding,
+            scrollResetKey = scrollResetKey,
+            bottomBar = bottomBar,
+            backdrop = backdrop,
+            lazyContent = lazyContent,
+        )
+    } else {
+        IosScrollSheet(
+            show = show,
+            onDismissRequest = onDismissRequest,
+            title = title,
+            header = header,
+            contentPadding = contentPadding,
+            scrollResetKey = scrollResetKey,
+            bottomBar = bottomBar,
+            backdrop = backdrop,
+            content = content,
+        )
+    }
+}
+
+/**
+ * 长列表面板：官方 LazyColumn + 绘制阶段读滚动进度。
+ *
+ * 与官方 Sheets › Sheet 示例同一套：GlasmioSheetCardList 的 LazyListState 交给
+ * rememberGlasmioHeaderScrollEdgeState，derivedStateOf 只在首项偏移越界时才变，
+ * 滚动一帧不会把整张列表拉进重组（只组合可见项）。
+ */
+@Composable
+private fun IosLazySheet(
+    show: Boolean,
+    onDismissRequest: () -> Unit,
+    title: String?,
+    header: (@Composable () -> Unit)?,
+    contentPadding: PaddingValues,
+    scrollResetKey: Any?,
+    bottomBar: (@Composable () -> Unit)?,
+    backdrop: Backdrop,
+    lazyContent: LazyListScope.() -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val edgeProgress by rememberGlasmioHeaderScrollEdgeState(listState)
+    LaunchedEffect(show, scrollResetKey) {
+        if (show) listState.scrollToItem(0)
+    }
+
+    GlasmioBottomSheet(
+        onDismissRequest = onDismissRequest,
+        visible = show,
+        backdrop = backdrop,
+        skipPartiallyExpanded = false,
+        topBarBlurProgress = edgeProgress,
+        title = title ?: "",
+        topBar = header,
+    ) {
+        val sheetPadding = LocalGlasmioSheetContentPadding.current
+        // 官方顶栏让位 + 调用方四周留白合并（LazyColumn 只认一个 contentPadding）
+        val lazyPadding = PaddingValues(
+            start = sheetPadding.calculateStartPadding(LayoutDirection.Ltr) + contentPadding.calculateStartPadding(LayoutDirection.Ltr),
+            top = sheetPadding.calculateTopPadding() + contentPadding.calculateTopPadding(),
+            end = sheetPadding.calculateEndPadding(LayoutDirection.Ltr) + contentPadding.calculateEndPadding(LayoutDirection.Ltr),
+            bottom = sheetPadding.calculateBottomPadding() + contentPadding.calculateBottomPadding(),
+        )
+        // 对齐官方 demo（SheetsDemo）：Box(weight(1f)) 在 sheet 的标准 Column body 里吃到确定高度，
+        // LazyColumn(fillMaxSize()) 消费它。weight 拿到的是 sheet surfaceHeight（有界），
+        // 绝不能再把 LazyColumn 塞进 Column(verticalScroll)——那才是 Infinity 崩溃的真凶。
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = lazyPadding,
+            ) {
+                lazyContent()
+                if (bottomBar != null) item { Spacer(Modifier.height(76.dp)) }
+            }
+            if (bottomBar != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = SHEET_INSIDE_MARGIN + 12.dp)
+                        .padding(bottom = 12.dp),
+                ) {
+                    bottomBar()
+                }
+            }
+            SheetFeedback(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = SHEET_INSIDE_MARGIN + 16.dp)
+                    .padding(bottom = if (bottomBar != null) 76.dp else 12.dp),
+            )
+        }
+    }
+}
+
+/** 短内容面板：保留原 Column + verticalScroll 路径，不套 LazyColumn（避免输入法/高度问题）。 */
+@Composable
+private fun IosScrollSheet(
+    show: Boolean,
+    onDismissRequest: () -> Unit,
+    title: String?,
+    header: (@Composable () -> Unit)?,
+    contentPadding: PaddingValues,
+    scrollResetKey: Any?,
+    bottomBar: (@Composable () -> Unit)?,
+    backdrop: Backdrop,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val scrollState = rememberScrollState()
-    // 顶栏模糊随滚动渐显：和示例（Sheets › Sheet）一样把 topBarBlurProgress
-    // 喂给官方 sheet，滚 32dp 内从 0 到 1
     val density = LocalDensity.current
     val edgeProgress by remember {
         derivedStateOf {
@@ -200,24 +335,17 @@ private fun IosGlassSheet(
             (scrollState.value / span).coerceIn(0f, 1f)
         }
     }
-
     LaunchedEffect(show, scrollResetKey) {
         if (show) scrollState.scrollTo(0)
-    }
-    DisposableEffect(show) {
-        if (show) UiFeedback.onSheetShown()
-        onDispose { if (show) UiFeedback.onSheetHidden() }
     }
 
     GlasmioBottomSheet(
         onDismissRequest = onDismissRequest,
         visible = show,
         backdrop = backdrop,
-        // 两段式：先半屏，上滑再撑满（官方默认 skipPartiallyExpanded = true 只有一段）
         skipPartiallyExpanded = false,
         topBarBlurProgress = edgeProgress,
         title = title ?: "",
-        // 标题行由我们自己的 iOS 版画；不传就用官方标题
         topBar = header,
     ) {
         val sheetPadding = LocalGlasmioSheetContentPadding.current

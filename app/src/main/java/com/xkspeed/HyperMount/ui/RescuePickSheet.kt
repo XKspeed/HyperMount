@@ -100,6 +100,49 @@ fun RescuePickSheet(
                 samplingTick = com.xkspeed.HyperMount.ui.component.LocalSheetScrollOffset.current,
             )
         },
+        // iOS 长列表：走官方 LazyColumn，滚动只组合可见项、绘制阶段读进度，整表不再每帧重组。
+        // 这里不套 layerBackdrop——列表内容不录进采样层，标题栏玻璃读 App 根采样源。
+        lazyContent = {
+            when {
+                list.isEmpty() -> item {
+                    EmptyHint(
+                        t(
+                            "还没有组件快照，先去「组件快照」记一份",
+                            "No component snapshots yet — record one first",
+                        ),
+                    )
+                }
+
+                shown.isEmpty() -> item { EmptyHint(t("没有匹配的快照", "No matching snapshots")) }
+
+                else -> {
+                    shown.forEachIndexed { index, snap ->
+                        item {
+                            val usable = snap.exists
+                            SheetAction(
+                                text = snap.name + if (usable) "" else t("（文件已丢失）", " (missing)"),
+                                color = if (usable) {
+                                    MiuixTheme.colorScheme.primary
+                                } else {
+                                    MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                },
+                                divider = index > 0,
+                            ) {
+                                if (usable) onPick(snap)
+                            }
+                        }
+                    }
+                    item { Spacer(Modifier.height(10.dp)) }
+                }
+            }
+            item {
+                SheetAction(
+                    text = t("不用快照 · 回滚系统预装版", "No snapshot — roll back to the system build"),
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    divider = false,
+                ) { onClear() }
+            }
+        },
     ) {
         Column(Modifier.fillMaxWidth().layerBackdrop(backdrop)) {
             when {

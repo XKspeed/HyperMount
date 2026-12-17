@@ -397,6 +397,56 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                 samplingTick = LocalSheetScrollOffset.current,
             )
         },
+        // iOS 长列表：走官方 LazyColumn，滚动只组合可见项、绘制阶段读进度，整表不再每帧重组。
+        // 不套 layerBackdrop——列表内容不录进采样层，标题栏玻璃读 App 根采样源。
+        lazyContent = {
+            if (list.isEmpty()) {
+                item {
+                    Text(
+                        t("还没有快照", "No snapshots yet"),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 26.dp),
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.subtitle,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else if (shown.isEmpty()) {
+                item {
+                    Text(
+                        t("没有匹配的快照", "No matching snapshots"),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 26.dp),
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.subtitle,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                shown.forEach { snap ->
+                    item {
+                        SnapshotRow(
+                            snap = snap,
+                            multiSelect = multiSelect,
+                            checked = snap.id in selected,
+                            order = selected.indexOf(snap.id).let { if (it >= 0) it + 1 else 0 },
+                            onClick = {
+                                if (multiSelect) {
+                                    toggleSelect(snap)
+                                } else {
+                                    detail = snap
+                                    view = SnapshotSheetView.Detail
+                                }
+                            },
+                            onLongClick = {
+                                if (!multiSelect) {
+                                    enterMultiSelect()
+                                    toggleSelect(snap)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        },
     ) {
         Column(Modifier.fillMaxWidth().layerBackdrop(backdrop)) {
             if (list.isEmpty()) {
@@ -455,6 +505,17 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
         onDismissRequest = {
             view = SnapshotSheetView.List
             detail = null
+        },
+        // 提示条宿主放进 overlay：它在滚动列外面。
+        // miuix SnackbarHost 内部是 LazyColumn，塞进 iOS 对话框的
+        // Column(verticalScroll) 会拿到无限高直接崩
+        overlay = {
+            SheetFeedback(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 12.dp),
+            )
         },
     ) {
         // 对话框是独立 window，提示条得在它自己的窗口里接力
@@ -675,12 +736,6 @@ fun SnapshotSheet(show: Boolean, kind: String, onDismiss: () -> Unit) {
                     }
                 }
             }
-            SheetFeedback(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 12.dp),
-            )
         }
     }
 

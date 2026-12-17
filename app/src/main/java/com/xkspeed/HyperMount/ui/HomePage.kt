@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -685,6 +686,7 @@ fun HomePage(
  */
 @Composable
 private fun SystemUiLockedPage(reason: String) {
+    val uriHandler = LocalUriHandler.current
     val infinite = rememberInfiniteTransition(label = "sysUiLockBreath")
     // 轻微呼吸：96% ↔ 104%，2 秒一轮来回，只是"活着"的提示，不抢注意力
     val breath by infinite.animateFloat(
@@ -738,6 +740,16 @@ private fun SystemUiLockedPage(reason: String) {
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     style = MiuixTheme.textStyles.subtitle,
                     textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    t("访问官网了解更多", "Visit our website"),
+                    color = MiuixTheme.colorScheme.primary,
+                    style = MiuixTheme.textStyles.subtitle,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.clickable {
+                        runCatching { uriHandler.openUri("https://xkspeed.github.io/HyperMount/") }
+                    },
                 )
             }
         }

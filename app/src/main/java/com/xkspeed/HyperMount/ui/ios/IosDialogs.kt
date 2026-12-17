@@ -1,5 +1,7 @@
 package com.xkspeed.HyperMount.ui.ios
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +41,8 @@ data class AppDialogButton(
  * @param message 副标题说明（miuix 的 `summary` / iOS alert 的第二段正文）
  * @param buttons 底部按钮；iOS 下 1～2 个并排、3 个及以上竖排
  * @param content 正文内容，iOS 下自动限高并可滚动，避免窄卡撑出屏幕
+ * @param overlay 叠在弹窗上的浮层（如提示条宿主）。iOS 下画在滚动列**外面**：
+ *   `SnackbarHost` 内部是 `LazyColumn`，放进 `verticalScroll` 会拿到无限高直接崩
  */
 @Composable
 fun AppDialog(
@@ -49,6 +53,7 @@ fun AppDialog(
     buttons: List<AppDialogButton> = emptyList(),
     dismissOnBackPress: Boolean = true,
     dismissOnClickOutside: Boolean = true,
+    overlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     if (ThemeState.uiStyle == ThemeState.UI_STYLE_IOS) {
@@ -60,6 +65,7 @@ fun AppDialog(
             buttons = buttons,
             dismissOnBackPress = dismissOnBackPress,
             dismissOnClickOutside = dismissOnClickOutside,
+            overlay = overlay,
             content = content,
         )
     } else {
@@ -71,6 +77,7 @@ fun AppDialog(
             onDismiss = onDismissRequest,
             dismissOnBackPress = dismissOnBackPress,
             dismissOnClickOutside = dismissOnClickOutside,
+            overlay = overlay,
             content = content,
         )
     }
@@ -85,6 +92,7 @@ private fun IosCenteredDialog(
     buttons: List<AppDialogButton>,
     dismissOnBackPress: Boolean,
     dismissOnClickOutside: Boolean,
+    overlay: @Composable BoxScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // 采样源由 App 根布局统一注入（持续录制 + track 位置的共享 backdrop，可跨窗口采样）；
@@ -123,12 +131,17 @@ private fun IosCenteredDialog(
         // 不设固定上限：表单类弹窗（保存为挂载模块有 5 个输入框 + 开关）
         // 用 320dp 会把最底下那行截掉。高度交给弹窗自己的可用空间，
         // 超长时仍可滚动（键盘弹起也不会把按钮挤出去）。
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-        ) {
-            content()
+        // 浮层必须放在滚动列外面：里面的内容会拿到无限高约束，
+        // SnackbarHost 这类自带 LazyColumn 的组件一进去就抛 Infinity 崩溃。
+        Box(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                content()
+            }
+            overlay()
         }
     }
 }
