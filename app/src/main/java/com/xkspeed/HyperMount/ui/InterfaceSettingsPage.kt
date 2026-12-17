@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.xkspeed.HyperMount.core.CRASH_LIMIT_MANUAL
+import com.xkspeed.HyperMount.core.ConfigBus
 import com.xkspeed.HyperMount.core.DaemonService
 import com.xkspeed.HyperMount.core.DaemonStatus
 import com.xkspeed.HyperMount.core.Module
@@ -52,7 +53,6 @@ import com.xkspeed.HyperMount.ui.ios.IosRow
 import com.xkspeed.HyperMount.ui.ios.IosSliderRow
 import com.xkspeed.HyperMount.ui.ios.IosSwitchRow
 import com.xkspeed.HyperMount.ui.components.rememberLiquidSelectState
-import com.xkspeed.HyperMount.ui.components.CardSliderPreference
 import com.xkspeed.HyperMount.ui.components.SliderInputPreference
 import kotlin.math.abs
 import kotlinx.coroutines.delay
@@ -237,6 +237,9 @@ fun InterfaceSettingsPage(
             busy = true
             val out = if (on) Module.watchStart(seconds.toInt()) else Module.watchStop()
             status = Module.watchStatus()
+            // 通知 App 重新读一次模块状态：界面页状态卡的「守护中 / PID / 救砖次数」跟着刷新，
+            // 不然要等下一次定时轮询或重进页面才变
+            ConfigBus.bump()
             nowSec = System.currentTimeMillis() / 1000
             busy = false
             if (!out.contains("OK")) {
@@ -526,27 +529,28 @@ fun InterfaceSettingsPage(
                                 },
                             )
                         }
+                        // 崩溃阈值只对增强救砖有意义：没开时收起；和上面同在一张「救砖逻辑」卡里，
+                        // 不再单独套 IosGroup 出第二张卡
+                        AnimatedVisibility(
+                            visible = enhanced,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            IosSliderRow(
+                                title = t("崩溃阈值", "Crash threshold"),
+                                summary = t("累计多少条 fatal 日志后自动救砖", "How many fatal log entries trigger rescue"),
+                                value = fatalThreshold,
+                                onValueChange = { fatalThreshold = it },
+                                onValueChangeFinished = {
+                                    onSetConf("FATAL_THRESHOLD", fatalThreshold.roundToInt().toString())
+                                },
+                                valueRange = 1f..10f,
+                                valueText = t("${fatalThreshold.roundToInt()} 次", "${fatalThreshold.roundToInt()} entries"),
+                                grouped = false,
+                            )
+                        }
                     }
                 }
-                }
-                item {
-                    AnimatedVisibility(
-                        visible = enhanced,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
-                    ) {
-                        IosSliderRow(
-                            title = t("崩溃阈值", "Crash threshold"),
-                            summary = t("累计多少条 fatal 日志后自动救砖", "How many fatal log entries trigger rescue"),
-                            value = fatalThreshold,
-                            onValueChange = { fatalThreshold = it },
-                            onValueChangeFinished = {
-                                onSetConf("FATAL_THRESHOLD", fatalThreshold.roundToInt().toString())
-                            },
-                            valueRange = 1f..10f,
-                            valueText = t("${fatalThreshold.roundToInt()} 次", "${fatalThreshold.roundToInt()} entries"),
-                        )
-                    }
                 }
             }
         return
@@ -781,30 +785,32 @@ fun InterfaceSettingsPage(
                                 title = t("屏蔽系统救援", "System rescue override"),
                             )
                         }
-                    }
-                    // 阈值只对增强救砖有意义：没开时整行收起
-                    AnimatedVisibility(
-                        visible = enhanced,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
-                    ) {
-                        CardSliderPreference(
-                            title = t("崩溃阈值", "Crash threshold"),
-                            summary = t("累计多少条 fatal 日志后自动救砖", "How many fatal log entries trigger rescue"),
-                            value = fatalThreshold,
-                            defaultValue = 3f,
-                            onValueChange = { fatalThreshold = it },
-                            onValueChangeFinished = {
-                                onSetConf(
-                                    "FATAL_THRESHOLD",
-                                    fatalThreshold.roundToInt().toString(),
-                                )
-                            },
-                            valueRange = 1f..10f,
-                            steps = 8,
-                            valueText = t("${fatalThreshold.roundToInt()} 次", "${fatalThreshold.roundToInt()} entries"),
-                            inputUnit = t("次", "entries"),
-                        )
+                        // 阈值只对增强救砖有意义：没开时整行收起；和上面同在一张「救砖逻辑」卡里，
+                        // 用裸控件 SliderInputPreference（CardSliderPreference 自带卡壳会成卡中卡）
+                        AnimatedVisibility(
+                            visible = enhanced,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            SliderInputPreference(
+                                title = t("崩溃阈值", "Crash threshold"),
+                                summary = t("累计多少条 fatal 日志后自动救砖", "How many fatal log entries trigger rescue"),
+                                value = fatalThreshold,
+                                defaultValue = 3f,
+                                onValueChange = { fatalThreshold = it },
+                                onValueChangeFinished = {
+                                    onSetConf(
+                                        "FATAL_THRESHOLD",
+                                        fatalThreshold.roundToInt().toString(),
+                                    )
+                                },
+                                valueRange = 1f..10f,
+                                steps = 8,
+                                valueText = t("${fatalThreshold.roundToInt()} 次", "${fatalThreshold.roundToInt()} entries"),
+                                inputRange = 1f..10f,
+                                inputUnit = t("次", "entries"),
+                            )
+                        }
                     }
                 }
             }

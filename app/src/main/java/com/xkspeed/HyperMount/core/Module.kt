@@ -7,6 +7,9 @@ import com.xkspeed.HyperMount.i18n.t
 /** 日志 + 救砖模式的崩溃上限 比系统默认的 12 宽 给音量键留出反应时间 */
 const val CRASH_LIMIT_MANUAL = 30
 
+/** 屏蔽系统救援时写入的崩溃上限：累计崩溃次数永远够不着 系统不会自己收走界面 */
+const val RESCUE_BLOCK_LIMIT = 999999
+
 /**
  * 全局常驻救砖的当前状态（对应 webctl.sh watch status）
  *
@@ -82,7 +85,6 @@ data class ModuleState(
     val targetTime: String = "",
     // ##RESCUE
     val crashLimit: String = "",
-    val rescueOff: Boolean = false,
     // ##ENV
     val androidVer: String = "",
     val androidSdk: String = "",
@@ -108,10 +110,21 @@ data class ModuleState(
     val restartLog: Boolean = false,
     val protectCount: String = "0",
     val logDir: String = "",
+    // 日志保留天数（模块端按它清理日志目录下的 .log）
+    val logRetentionDays: String = "1",
 ) {
     val rescueReady: Boolean get() = rescueSize > 0
     val daemonRunning: Boolean get() = running.isNotBlank()
     val rescueLimitText: String get() = if (crashLimit.isBlank()) "—" else crashLimit
+
+    /**
+     * 系统救援是否已屏蔽：直接看 AMS 当前崩溃上限是不是屏蔽时写入的那个值。
+     *
+     * 不再用「上限不等于系统默认 12」之类的宽泛判断——「日志 + 救砖」会把上限抬到 30，
+     * 那种值不是屏蔽；只有明确写成 [RESCUE_BLOCK_LIMIT] 才算屏蔽。
+     */
+    val rescueOff: Boolean
+        get() = crashLimit.toIntOrNull()?.let { it >= RESCUE_BLOCK_LIMIT } == true
 
     /** 开机自启守护的前提：运行模式到「日志 + 救砖」且选了日志目录，否则 actiond 起来就退 */
     val bootWatchReady: Boolean get() = (logMode.toIntOrNull() ?: 0) >= 2 && logDir.isNotBlank()
@@ -132,9 +145,14 @@ data class ModuleState(
         "BOOT_WATCH" -> copy(bootWatch = value != "0")
         "RESTART_LOG" -> copy(restartLog = value != "0")
         "LOG_DIR" -> copy(logDir = value)
+        "LOG_RETENTION_DAYS" -> copy(logRetentionDays = value.ifBlank { "1" })
         "TARGET_APK_PATH" -> copy(targetPath = value)
         // 下面两个不是 settings.conf 里的键 是对应写操作的占位 用于写前先把界面改掉
-        "RESCUE_OFF" -> copy(rescueOff = value == "1")
+        // 屏蔽状态由崩溃上限派生：写 RESCUE_OFF 等价于把上限写成屏蔽值 / 恢复值
+        "RESCUE_OFF" -> copy(
+            crashLimit = if (value == "1") RESCUE_BLOCK_LIMIT.toString()
+            else CRASH_LIMIT_MANUAL.toString(),
+        )
         "CRASH_LIMIT" -> copy(crashLimit = value)
         else -> this
     }
@@ -154,6 +172,7 @@ data class ModuleState(
         "BOOT_WATCH" -> if (bootWatch) "1" else "0"
         "RESTART_LOG" -> if (restartLog) "1" else "0"
         "LOG_DIR" -> logDir
+        "LOG_RETENTION_DAYS" -> logRetentionDays
         "TARGET_APK_PATH" -> targetPath
         "RESCUE_OFF" -> if (rescueOff) "1" else "0"
         "CRASH_LIMIT" -> crashLimit
@@ -176,6 +195,25 @@ object Module {
     private var lastLogDirLogged: String? = null
 
     /**
+     * 读 AMS 当前崩溃上限（DeviceConfig → global → dumpsys 依次退）
+     *
+     * 屏蔽系统救援完全由 App 直接写 AMS 实现，状态也由 App 自己读这个值判定；
+     * 模块端已不再参与 AMS 上限的读写（原 `ctl rescue` 与 DeviceConfig 相关代码已移除）。
+     */
+    private const val AMS_READ_SH =
+        "L=\$(cmd device_config get activity_manager process_crash_count_limit 2>/dev/null); " +
+            "case \"\$L\" in ''|null) L=\$(settings get global activity_manager_constants 2>/dev/null " +
+            "| sed -n 's/.*process_crash_count_limit=\\([0-9][0-9]*\\).*/\\1/p');; esac; " +
+            "case \"\$L\" in ''|*[!0-9]*) L=\$(dumpsys activity settings 2>/dev/null " +
+            "| grep -oE 'process_crash_count_limit=[0-9]+' | cut -d= -f2 | head -1);; esac; " +
+            "echo \"\$L\""
+
+    /** AMS 上限读回来有进程开销 后台轮询不必每次读；写入时会立刻刷新这个缓存 */
+    private const val AMS_LIMIT_REFRESH_MS = 5000L
+    @Volatile private var amsLimitCached: String = ""
+    @Volatile private var amsLimitReadAt: Long = 0L
+
+    /**
      * 只回读 settings.conf
      *
      * 写配置后的校验用：值全在这一个文件里 没必要再跑 webctl boot 和 cat module.prop
@@ -186,17 +224,20 @@ object Module {
     }
 
     /**
-     * 读取完整状态：boot + 配置 + module.prop
+     * 读取完整状态：boot + 配置 + module.prop（顺带按节流读一次 AMS 崩溃上限）
      *
      * 三条命令拼成一条发出去。libsu 是常驻 shell，每条命令都要写一次、等一次回显，
      * 分开跑就是三次往返；拼起来只等一次，守护运行时每 2 秒调一次差价就出来了。
      * 分段用 `##::CONF::` 这种带冒号的标记，配置文件里不会出现。
      */
     suspend fun readState(): ModuleState = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val readLimit = now - amsLimitReadAt >= AMS_LIMIT_REFRESH_MS
         val raw = Root.exec(
             "${Root.q(Root.HM)} ctl boot; " +
                 "echo '##::CONF::'; cat ${Root.q(Root.CONF)} 2>/dev/null; " +
-                "echo '##::PROP::'; cat ${Root.q(Root.MODULE_PROP)} 2>/dev/null"
+                "echo '##::PROP::'; cat ${Root.q(Root.MODULE_PROP)} 2>/dev/null" +
+                if (readLimit) "; echo '##::LIMIT::'; $AMS_READ_SH" else ""
         )
         val boot = raw.substringBefore("##::CONF::")
         val conf = rawSection(raw, "::CONF::")
@@ -206,9 +247,16 @@ object Module {
         val p = parseConf(prop)
 
         val st = sec["STATUS"].orEmpty()
-        val rs = sec["RESCUE"].orEmpty()
         val env = sec["ENV"].orEmpty()
         val keys = sec["KEYS"].orEmpty()
+
+        if (readLimit) {
+            val measured = rawSection(raw, "::LIMIT::").trim().lineSequence().firstOrNull().orEmpty()
+            amsLimitCached = measured
+            amsLimitReadAt = System.currentTimeMillis()
+        }
+        // 上限只看 App 自己读到的 AMS 值（模块端已不再提供 RESCUE 段）
+        val crashLimit = amsLimitCached
 
         // 日志目录不再兜底：模块默认就是空的 空着就按「未设置」处理
         // 以前兜底到 /data/adb 下的隐藏目录 用户既不知道日志在哪 也管不了
@@ -230,8 +278,7 @@ object Module {
             targetSize = st["targetsize"]?.toLongOrNull() ?: 0L,
             targetOk = st["targetok"] == "1",
             targetTime = st["targettime"].orEmpty(),
-            crashLimit = rs["limit"].orEmpty(),
-            rescueOff = rs["state"] == "off",
+            crashLimit = crashLimit,
             androidVer = env["android_ver"].orEmpty(),
             androidSdk = env["android_sdk"].orEmpty(),
             osName = env["os_name"].orEmpty(),
@@ -250,6 +297,7 @@ object Module {
             restartLog = c["RESTART_LOG"].orEmpty().ifBlank { "0" } != "0",
             protectCount = c["PROTECT_COUNT"].orEmpty().ifBlank { "0" },
             logDir = logDir,
+            logRetentionDays = c["LOG_RETENTION_DAYS"].orEmpty().ifBlank { "1" },
         )
     }
 
@@ -552,35 +600,41 @@ object Module {
     /**
      * 屏蔽 / 恢复系统救援
      *
-     * 关闭时必须走 [setRescueOff]，不能只在 App 里改崩溃上限：
-     * 模块侧有 30 秒的 limit.cache，绕过它 Write 会让回读继续读到 999999，
-     * 表现就是开关关掉又自己弹回开启。
-     * 恢复值跟「日志 + 救砖」对齐（30），否则救砖还没轮到系统就把界面收了。
+     * 直接由 App 写 AMS 崩溃上限实现（模块端不再处理 AMS）：
+     * 屏蔽写 [RESCUE_BLOCK_LIMIT]，恢复写回 [CRASH_LIMIT_MANUAL]（与「日志 + 救砖」对齐，
+     * 写 12 会让救砖还没轮到系统就把界面收了）。
+     * 状态也由 App 自己读 AMS 上限判定（见 [ModuleState.rescueOff]）。
      */
     suspend fun setRescueOff(off: Boolean): String =
-        logged(if (off) "rescue off" else "rescue on") {
-            Root.ctl(if (off) "rescue off" else "rescue on $CRASH_LIMIT_MANUAL")
-        }
+        setCrashLimit(if (off) RESCUE_BLOCK_LIMIT else CRASH_LIMIT_MANUAL)
 
     /**
      * 直接把 AMS 崩溃上限改成指定值
      *
      * 日志 + 救砖模式用 30：系统默认 12 太早
      * SystemUI 反复崩几次就到顶 音量键还没按下去就被系统收走了
-     * 增强救砖要屏蔽系统救援（999999）走 [setRescueOff] 这里不重复实现
+     * 屏蔽系统救援写 999999 走 [setRescueOff] 这里不重复实现。
+     *
+     * 两条路径都写：global settings 和 DeviceConfig（新系统 DeviceConfig 优先），
+     * 写完全量回读确认，回读值写进 App 的 AMS 缓存 让状态卡立即对上。
      */
     suspend fun setCrashLimit(limit: Int): String = withContext(Dispatchers.IO) {
         logged("崩溃上限 $limit") {
             Root.exec(
                 "settings put global activity_manager_constants " +
                     "\"process_crash_count_limit=$limit,min_crash_interval=120000," +
-                    "process_crash_count_reset_interval=43200000\" 2>/dev/null",
+                    "process_crash_count_reset_interval=43200000\" 2>/dev/null; " +
+                    "cmd device_config put activity_manager process_crash_count_limit $limit >/dev/null 2>&1 || " +
+                    "device_config put activity_manager process_crash_count_limit $limit >/dev/null 2>&1; " +
+                    "cmd device_config put activity_manager min_crash_interval 120000 >/dev/null 2>&1; " +
+                    "cmd device_config put activity_manager process_crash_count_reset_interval 43200000 >/dev/null 2>&1; " +
+                    "sleep 0.3",
             )
         }
-        val back = Root.exec(
-            "dumpsys activity settings 2>/dev/null | " +
-                "grep -oE 'process_crash_count_limit=[0-9]+' | cut -d= -f2 | head -1",
-        ).trim()
+        val back = Root.exec(AMS_READ_SH)
+            .lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }.orEmpty()
+        amsLimitCached = back
+        amsLimitReadAt = System.currentTimeMillis()
         AppLog.d("脚本", "崩溃上限回读 ${back.ifBlank { "unknown" }}")
         if (back == limit.toString()) t("OK 崩溃上限已设为 $limit", "OK crash limit set to $limit")
         else t("FAIL 设置未生效（当前 ${back.ifBlank { "unknown" }}）", "FAIL setting didn't take effect (current ${back.ifBlank { "unknown" }})")

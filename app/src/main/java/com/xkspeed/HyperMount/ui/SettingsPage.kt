@@ -92,6 +92,17 @@ fun SettingsPage(
     val context = androidx.compose.ui.platform.LocalContext.current
     val iosStyle = ThemeState.uiStyle == ThemeState.UI_STYLE_IOS
 
+    // 日志保留天数：模块端 LOG_RETENTION_DAYS 的可选项
+    val retentionValues = listOf(1, 3, 7)
+    val retentionOptions = listOf(
+        t("1 天", "1 day"),
+        t("3 天", "3 days"),
+        t("7 天", "7 days"),
+    )
+    val retentionIndex = retentionValues
+        .indexOf(state.logRetentionDays.toIntOrNull())
+        .coerceAtLeast(0)
+
     // 缓存占用：进页面时扫一遍 stage 里的副本，右侧直接给「已用多少」
     var cacheLabel by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -201,6 +212,14 @@ fun SettingsPage(
                         onClick = { pickLogFolder() },
                         showTopSeparator = false,
                     )
+                    IosMenuRow(
+                        title = t("日志保留", "Log retention"),
+                        options = retentionOptions,
+                        selectedIndex = retentionIndex,
+                        onSelectedIndexChange = { idx ->
+                            onSetConf("LOG_RETENTION_DAYS", retentionValues[idx].toString())
+                        },
+                    )
                     IosRow(
                         title = t("手动填写路径", "Type path manually"),
                         onClick = {
@@ -309,6 +328,15 @@ fun SettingsPage(
                                         showManualDir = true
                                     },
                                 ),
+                        )
+                        LiquidSelectPreference(
+                            title = t("日志保留", "Log retention"),
+                            items = retentionOptions,
+                            selectedIndex = retentionIndex,
+                            onSelectedIndexChange = { idx ->
+                                onSetConf("LOG_RETENTION_DAYS", retentionValues[idx].toString())
+                            },
+                            state = select,
                         )
                         // 缓存跟日志模式无关：关掉日志也能进来清副本
                         ArrowPreference(

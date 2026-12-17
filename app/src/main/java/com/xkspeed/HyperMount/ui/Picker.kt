@@ -26,6 +26,10 @@ private const val APK_MIME = "application/vnd.android.package-archive"
  */
 private const val UNKNOWN_MIME = "application/octet-stream"
 
+/** apk.1 这类文件部分管理器按内容嗅探成 zip 也一并放出来 */
+private const val ZIP_MIME = "application/zip"
+private const val ZIP_MIME2 = "application/x-zip-compressed"
+
 /** 系统界面固定包名 选到别的一律不放行 */
 const val SYSTEMUI_PACKAGE = "com.android.systemui"
 
@@ -99,7 +103,10 @@ fun buildSourcePickIntent(component: ComponentName): Intent =
     Intent(Intent.ACTION_GET_CONTENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
         type = APK_MIME
-        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(APK_MIME, UNKNOWN_MIME))
+        putExtra(
+            Intent.EXTRA_MIME_TYPES,
+            arrayOf(APK_MIME, UNKNOWN_MIME, ZIP_MIME, ZIP_MIME2),
+        )
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         this.component = component
     }

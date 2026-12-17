@@ -223,9 +223,16 @@ static int old_time_format(const char *line) {
     return strstr(line, "年") != NULL || strstr(line, "|") != NULL;
 }
 
+/* 旧版残留、新版已不再使用的配置键：合并旧配置时直接丢掉 */
+static int legacy_conf_key(const char *k) {
+    return strcmp(k, "RESCUE_APK_PATH") == 0 ||
+           strcmp(k, "CHECK_ANDROID_SDK") == 0 ||
+           strcmp(k, "CHECK_DEVICE") == 0;
+}
+
 /**
  * settings.conf 合并：以新配置为底、旧值逐条覆盖，新版本新增的键仍然生效，
- * 旧版有、新版删掉的键继续保留在末尾。
+ * 旧版有、新版删掉的键继续保留在末尾（已废弃的旧键除外）。
  */
 static void step_merge_conf(int *kept) {
     if (!modid[0]) return;
@@ -289,8 +296,10 @@ static void step_merge_conf(int *kept) {
     }
     for (int i = 0; i < ne; i++) {
         if (!ent[i].used && ent[i].line) {
-            fputs(ent[i].line, out);
-            fputc('\n', out);
+            if (!legacy_conf_key(ent[i].key)) {
+                fputs(ent[i].line, out);
+                fputc('\n', out);
+            }
         }
         free(ent[i].line);
     }

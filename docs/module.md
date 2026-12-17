@@ -141,3 +141,22 @@
 2. **不挪业务输出**：`step_language` / `step_ui_apk` / `step_merge_conf` 的输出仍在原位，避免 `print_changelog()` 挪到 `i18n_init()` 之前读不到正确文案。
 3. **验证**：arm64 编译过（95288→95320 字节）；host 仿真两种 update.md（无内容 / 有 v1.6.1 内容）均确认输出顺序为 更新说明 → 安装信息 → 安装完成。
 4. **模块日志**：`## latest` 更改段加「调整安装日志展示顺序」。未提交未推送。
+
+### 2026-12-17 批（移除模块端 AMS 崩溃上限写读与 ctl rescue / DeviceConfig 代码）
+
+> 背景：屏蔽系统救援改由 App 直接写 AMS 并自读状态（见 `docs/app.md` 批二十六）。模块端不再需要读写 AMS 上限，删掉 `ctl rescue` 子命令与整套 DeviceConfig 读写辅助函数，精简 `hm` 体积。
+
+1. **`ctl.c` 删除**：`dc_put/dc_get`、`read_limit_dumpsys`、`ams_read_limit`、`ams_apply_limit`、`diag_limit`、`limit_cached/limit_store`、`cmd_rescue`、`p_limit_cache` 声明与 `limit.cache` 初始化、`ctl boot` 的 `##RESCUE` 段、`rescue` 子命令分发；`usage()` 改打 `ctl_usage_watch`（只留 watch/boot 说明）。
+2. **语言表**：中英文 `language/*.json` 删除 `ok_rescue_on`、`fail_rescue_on_limit/noread`、`ok_rescue_off`、`fail_rescue_off_limit/noread`、`diag_dc_fail`、`diag_global_fail`、死文案 `webctl_usage`；`ctl_usage_rescue` → `ctl_usage_watch`（文案去掉 `rescue`）。
+3. **兼容性**：旧版 App 配新模块将无法开关屏蔽系统救援（旧 App 仍调 `hm ctl rescue`）；新版 App 配旧模块正常。按两端同步升级接受。
+4. **验证**：`sh module/build-bin.sh` arm64 编译通过，`hm` 95320 → 92072 字节（-3248）。App 端 `assemblyDebug` 同步通过。未实机验证、未提交未推送。
+
+### 2026-12-17 批（清理废弃配置键）
+
+> 配合 App 端批二十七「删无用配置」：配置模板去掉无人读取的旧键，老设备升级合并时也要清掉。
+
+1. **模板**：`module/main/config/settings.conf` 删除无引用的 `RESCUE_APK_PATH=` 与只写不读的 `CHECK_ANDROID_SDK=`、`CHECK_DEVICE=`。
+2. **写入端**：`ctl.c` 的 `check save` / `check verify` 删掉对 `CHECK_ANDROID_SDK` / `CHECK_DEVICE` 的 `conf_set`（`check env` 打印仍保留 SDK、设备号输出；`save` 分支顺带删掉不再需要的 sdk / device 属性读取）。
+3. **升级合并**：`install.c` 新增 `legacy_conf_key()`，`step_merge_conf()` 把旧配置里未使用的 `RESCUE_APK_PATH` / `CHECK_ANDROID_SDK` / `CHECK_DEVICE` 直接丢弃，不再追加进新配置。
+4. **日志口径**：用户无可见变化，`module/main/update.md` 更改段加「清理旧版残留配置项」。
+5. **验证**：`sh module/build-bin.sh` arm64 编译通过，`hm` 92072 → 91992 字节。未实机验证、未提交未推送。

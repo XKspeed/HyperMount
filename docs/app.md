@@ -654,3 +654,62 @@
 2. **改后**：`MainScaffold` 内给所有跨缓存回调补 `rememberUpdatedState`（`onStart / onStop / onPickRescue / onPickTarget / onPickMainTarget / onOpenInterfaceSettings / onOpenVolumeCheck / onExportModule / onOpenConfig / onOpenUiSettings / onOpenDebug / onOpenCache / onOpenMcp / onOpenAbout / onCheckUpdate / onSetConf`）以及 `pagePaddingLive`；`pageContent` 传给三页的参数全部改成 `{ xxxLive.value() }` 包装（缓存里只留 UI 状态，回调取最新）。App 端 `onStart` 的日志模式拦截改为 `push(Route.InterfaceSettings)`，按钮文案改「去界面设置 / Interface settings」。
 3. **日志口径**：iOS 主题与界面调整为测试版特性，正式版无感知，`update.md` 不写条目。
 4. **验证**：`assembleDebug --offline` 通过。**尚未实机验证**——需用户确认：①iOS 下运行模式为「日志 + 救砖」时，系统界面页点开始测试能正常启动，不再被拦；②运行模式为「完全禁用」时仍被拦截，点「去界面设置」直接打开界面设置二级页（不是切到设置 tab）；③HyperOS 主题行为不变。未提交未推送。
+
+### 2026-12-17 批二十四（iOS 配置页崩溃阈值并入救砖逻辑卡 + 二级页状态实时化）
+
+> 用户反馈：iOS 端界面配置页（InterfaceSettingsPage）「增强救砖」和下面的「崩溃阈值」进度条卡没合成一个卡；并且增强救砖开启后的 UI 更新没了、像功能失效。仅 App 端；模块端不动。
+
+0. **根因**：iOS 分支的崩溃阈值是独立 `item { AnimatedVisibility(enhanced) { IosSliderRow(...) } }`，`IosSliderRow` 默认 `grouped=true` 自己套 `IosGroup`，所以永远另起一张卡；miuix 侧阈值（`CardSliderPreference`）虽然也单列，但 iOS 要求是同一张卡。另外 `entry<Route.InterfaceSettings> { InterfaceSettingsPage(state = uiState, ...) }` 的 entry content lambda 只建一次、捕获首次 `uiState`——页面停留期间 App 状态更新（增强救砖开启写盘/回读、老配置兜底修正等）传不进页面，`state.volumeAssessed`、`state.logMode` 等一直是进入时的旧值，UI 不跟着更新。
+1. **改前**：iOS 崩溃阈值单独一张卡（`grouped=true`）；二级页（界面配置）state 是首次快照，停留期间状态变化不更新界面。
+2. **改后**：iOS 分支把崩溃阈值 `IosSliderRow` 移进「救砖逻辑」`IosGroup` 内、放在「屏蔽系统救援」之后，`grouped = false`（卡内行，补分隔线），删掉独立的 item；`App()` 新增 `uiStateLive = rememberUpdatedState(uiState)`，`entry<Route.InterfaceSettings>` 传 `state = uiStateLive.value`，页面停留期间也能拿到最新状态刷新 UI。
+3. **日志口径**：iOS 主题为测试版特性，正式版无感知，`update.md` 不写条目。
+4. **验证**：`assembleDebug --offline` 通过。**尚未实机验证**——需用户确认：①iOS 配置页开启增强救砖后，崩溃阈值滑条出现在「救砖逻辑」同一张卡里（不再独立一张卡），「屏蔽系统救援」收起；②关闭增强后阈值收起、屏蔽行回来；③增强救砖开启/回读后页面状态正常刷新。未提交未推送。
+
+### 2026-12-17 批二十五（miuix 崩溃阈值合卡 + 一级页状态实时刷新）
+
+> 用户反馈：miuix 主题下界面配置页「增强救砖」和「崩溃阈值」仍不是一张卡；开启/关闭相关开关后「界面页」状态没有及时显示或消失，澎湃OS 同样不刷新（不是 iOS Scene 缓存问题）。仅 App 端；模块端不动。
+
+0. **根因**：
+   - miuix 分支的崩溃阈值仍是独立 `item { AnimatedVisibility(enhanced) { CardSliderPreference(...) } }`，不在「救砖逻辑」`SectionCard` 里，所以另起一张卡。
+   - `entry<Route.Main> { MainScaffold(state = uiState, ...) }` 传的是当前 composition 的普通 val `uiState`（非 State 引用），入口内容被保留时捕获到的是旧对象；`MainScaffold` 内 `stateLive` 也只在参数更新时才变，导致界面页状态卡（守护中 / 系统救援已屏蔽 / PID / 救砖次数）不随配置操作及时刷新，两条主题共用同一入口所以都中招。
+   - `toggleWatch` 起停守护后只更新了页面内局部 `status`，没有通知 App 重新 `readState()`，`state.daemonRunning` 一直停在旧值；HomePage 的定时轮询又只在 `daemonRunning == true` 时才跑，开启后永远不会主动刷新。
+1. **改前**：miuix 崩溃阈值单独 `CardSliderPreference` 一张卡；`Route.Main` 收普通 `uiState` 快照；起停守护不触发全局状态刷新。
+2. **改后**：`InterfaceSettingsPage` miuix 分支把阈值 `AnimatedVisibility` 移进「救砖逻辑」`SectionCard`（屏蔽系统救援之后），控件换 `SliderInputPreference`（裸控件，不自带卡壳），删掉独立 item 与 `CardSliderPreference` 引用；`App.kt` 的 `entry<Route.Main>` 改传 `state = uiStateLive.value`（`Route.VolumeCheck` 的 `alreadyPassed` 同步改读 `uiStateLive.value`）；`toggleWatch` 起停守护并读回状态后调 `ConfigBus.bump()`，让 App 立刻 `refresh()` 同步 `daemonRunning` 等字段，界面页状态卡随之刷新；`HomePage` 的「系统救援已屏蔽」随 `rescueOff` 乐观值/回读值实时变化。
+3. **日志口径**：iOS 主题与配置页调整为测试版特性，正式版无感知，`update.md` 不写条目。
+4. **验证**：`assembleDebug --offline` 通过。**尚未实机验证**——需用户确认：①澎湃OS 配置页开启增强救砖后，崩溃阈值滑条出现在「救砖逻辑」同一张卡内，关闭后收起；②iOS 同样正常；③在配置页开/关守护或屏蔽系统救援后，回到界面页状态卡的「守护中 / 系统救援已屏蔽」立即更新，断开再开也同步。未提交未推送。
+
+### 2026-12-17 批二十六（屏蔽系统救援改由 App 直接写 AMS + 按屏蔽值判定状态 + 模块端移除 AMS/DeviceConfig 代码）
+
+> 起因：误判「屏蔽系统救援在模块端开不了」——用户后确认功能没坏，此前一直点开的是「增强救砖」。经评估 App 直接写 AMS 的方案仍更优（少一次进程往返、状态即时、判定不漏），决定保留；并顺势把模块端整套 AMS/DeviceConfig/`ctl rescue` 代码删掉以精简模块体积。两端都动。
+
+0. **背景更正**：原排查把「屏蔽开关打不开」归因于模块 `ctl rescue` / `limit.cache` 写入失败，实为误操作（开启的是增强救砖）。屏蔽功能本身一直可用；真正值得修的是「已屏蔽」判定沿用模块 `ctl boot` 的 `state=off`（按 `limit > 100` 判），与 App 实际写入值耦合且带 30 秒缓存。
+1. **改前**：`Module.setRescueOff` 走 `Root.ctl("rescue off/on 30")`；`readState()` 里 `rescueOff = rs["state"] == "off"`、`crashLimit = rs["limit"]`；`setCrashLimit` 只写 `settings put global` 并用 dumpsys 回读。模块端 `ctl.c` 带整套 `dc_get/dc_put`、`ams_read_limit/ams_apply_limit`、`diag_limit`、`limit_cached/limit_store`、`cmd_rescue`、`ctl boot` 的 `##RESCUE` 段及 `limit.cache`。
+2. **改后（App 端）**：
+   - `Module.kt` 新增 `RESCUE_BLOCK_LIMIT = 999999`；`ModuleState.rescueOff` 改为派生属性：`crashLimit` 解析后 `>= RESCUE_BLOCK_LIMIT` 才算已屏蔽（30 只是「日志 + 救砖」的抬升值，不算屏蔽）；`withConf("RESCUE_OFF")` 映射成写入对应上限。
+   - `setRescueOff(off)` 改调 `setCrashLimit(off ? 999999 : 30)`；`setCrashLimit` 同时写 `settings put global activity_manager_constants` 与 `cmd device_config put activity_manager`（三个键，失败退回 `device_config` 二进制），等 0.3 秒后按 DeviceConfig → global → dumpsys 顺序回读，回读值写入 App 自己的 `amsLimitCached` 并刷新时间戳。
+   - `readState()` 每 5 秒（写入时立即刷新）在同一命令链里追加 `##::LIMIT::` 段用同一段 shell 读 AMS 上限并覆盖 `crashLimit`；**不再解析模块 `##RESCUE` 段**（模块已不输出）。
+   - `App.kt` 的 `rescueToggleCb` 改以 `CRASH_LIMIT` 作 pendingConf 键，成功后按回读确认值乐观更新 `state.crashLimit`；失败才重新 `readState()` 还原。
+3. **改后（模块端）**：`ctl.c` 删除 `dc_put/dc_get`、`read_limit_dumpsys`、`ams_read_limit`、`ams_apply_limit`、`diag_limit`、`limit_cached/limit_store`、`cmd_rescue`、`p_limit_cache` 与 `limit.cache` 初始化、`##RESCUE` 段、`rescue` 子命令分发；`usage` 只留 watch/boot 说明。中英文语言表删掉 `ok/fail_rescue_*`、`diag_dc_fail/diag_global_fail`、已无引用的 `webctl_usage`，`ctl_usage_rescue` 改为 `ctl_usage_watch`（文案去掉 `rescue`）。`hm` 由 95320 → 92072 字节（-3248）。
+4. **兼容性**：旧版 App 配新模块将无法开/关屏蔽系统救援（旧 App 仍调 `hm ctl rescue`）；新 App 配旧模块正常（App 自己读写 AMS 并忽略模块 `##RESCUE` 段）。按「App 与模块同步升级」前提接受。
+5. **日志口径**：功能未坏，不算修复；`update.md` 不写条目（`修复屏蔽系统救援无法开启且状态错判` 已撤回）。模块端为内部精简、用户无感知，`module/main/update.md` 不写。
+6. **验证**：`assembleDebug --offline` 通过；`sh module/build-bin.sh` arm64 编译通过。**尚未实机验证**——需用户确认：①界面配置页开关「屏蔽系统救援」立即成功、开关不弹回；②界面页状态卡「系统救援已屏蔽」随开/关即时出现和消失（上限 30 时不显示）；③增强救砖开启自动屏蔽、关闭后保持屏蔽，手动关屏蔽后上限回到 30。未提交未推送。
+
+### 2026-12-17 批二十七（补旧版兼容 + 清理无用配置 + apk.1 选择与导入 + 日志保留设置）
+
+> 用户要求：补齐旧版兼容的小缺口并删无用配置；选择 APK 支持 `.apk.1`；组件（主页待测apk）开测时直接安装、界面（待测界面）先放临时目录改名再放；设置页「日志目录」下新增「日志保留」下拉（默认 1 天，可选 1 / 3 / 7）。用户确认：保留 `rescuePath/rescueSize` 旧迁移，日志保留只管 `LOG_DIR` 下的日志。两端都动。
+
+0. **旧版兼容补齐**：
+   - `Logcat.kt` 的 `LastRun.text()` 补 `rolled_back`（已回滚到预装版）/ `rollback_failed`（回滚失败）映射；`rescue_failed` 保留兜底旧数据。
+   - `Logcat.install()` 启动时整块删掉旧版 `files/apk/` 目录（`ApkStore.LEGACY_DIR` 由 `private` 改为 `const` 供引用），兑现原注释里「换目录后顺手清掉」的承诺。
+1. **清理无用配置**：
+   - `LogConfig` 删掉只写不读的 `targetSize`（字段 / load / save 及 `App.kt`、`McpTools.kt` 写入点）；旧迁移用的 `rescuePath` / `rescueSize` 与 `ApkStore.ensureRescue()` 保留。
+   - `module/main/config/settings.conf` 删掉无引用的 `RESCUE_APK_PATH` 以及只写不读的 `CHECK_ANDROID_SDK`、`CHECK_DEVICE`；`ctl.c` 的 `check save` / `check verify` 不再 `conf_set` 后两项（打印环境信息仍保留）；`install.c` 新增 `legacy_conf_key()`，合并旧配置时把这三个已废弃键过滤掉，老设备升级后也清干净。
+2. **apk.1 选择与导入**：
+   - `Picker.kt` 的 `buildSourcePickIntent` 在 `EXTRA_MIME_TYPES` 里补 `application/zip`、`application/x-zip-compressed`，提高 `.apk.1` 在 MT 管理器里的可见性（仍以 `APK_MIME` 为主类型，避免通配类型把 MT 带进选文件夹模式）。
+   - 改前：界面页「待测界面」只取真实路径不复制，`.apk.1` 原样写进 `TARGET_APK_PATH`，开测时被模块端 `ctl.c` 的 `is_apk()` 拒掉。改后：`App.kt` 的 `TARGET` 分支改走 `copyPickedFile()`（复制到 `files/picked/`，`normalizeName` 把 `.apk.1` 还原成 `.apk`），校验包名通过后把副本路径写入 `TARGET_APK_PATH`；失败时删除副本。救砖界面原本就走这条链路。
+   - 主页「待测apk」（组件）保持开测时 `stageTarget()` 复制到 `cache/stage` 后直接 `pm install`（stdin 喂包，不依赖后缀），选包校验仍按包名 `miui.systemui.plugin`。
+3. **日志保留设置**：
+   - 模块端早已有 `LOG_RETENTION_DAYS`（默认 1，`logd` / `actiond` / `ctl` 清理 `LOG_DIR` 下 `.log`），缺 App 入口。`ModuleState` 新增 `logRetentionDays`（`withConf` / `confValue` / `readState` 同步），写配置走通用 `writeConf`。
+   - `SettingsPage.kt` 在「日志目录」下方新增「日志保留」：iOS 用 `IosMenuRow`、miuix 用 `LiquidSelectPreference`（复用页面现有 `select` Host），四个选项为 `1 天 / 3 天 / 7 天`，写入 `LOG_RETENTION_DAYS`。
+4. **日志口径**：`update.md` 新增「新增日志保留时长设置」「修复 apk.1 安装包无法选择」；`module/main/update.md` 更改段加「清理旧版残留配置项」。
+5. **验证**：`compileDebugKotlin --offline` 通过；`sh module/build-bin.sh` arm64 编译通过（`hm` 92072 → 91992 字节）。**尚未实机验证**——需用户确认：①MT 管理器里能看到并选中 `.apk.1`，界面待测选择后包名校验通过、开测正常，组件 `.apk.1` 开测能装；②设置页「日志保留」两套主题都显示在日志目录下方，改 1 / 3 / 7 写入生效；③老设备升级模块后 `settings.conf` 不再出现 `RESCUE_APK_PATH` / `CHECK_ANDROID_SDK` / `CHECK_DEVICE`。未提交未推送。

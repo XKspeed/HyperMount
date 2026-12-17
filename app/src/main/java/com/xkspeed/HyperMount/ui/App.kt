@@ -91,6 +91,8 @@ import com.xkspeed.HyperMount.core.Installer
 import com.xkspeed.HyperMount.core.Module
 import com.xkspeed.HyperMount.core.ModuleExport
 import com.xkspeed.HyperMount.core.ModuleState
+import com.xkspeed.HyperMount.core.CRASH_LIMIT_MANUAL
+import com.xkspeed.HyperMount.core.RESCUE_BLOCK_LIMIT
 import com.xkspeed.HyperMount.core.ApkStore
 import com.xkspeed.HyperMount.core.LogConfig
 import com.xkspeed.HyperMount.core.Logcat
@@ -289,6 +291,10 @@ fun App() {
     val uiState = remember(state, pendingConf) {
         pendingConf.entries.fold(state) { acc, e -> acc.withConf(e.key, e.value) }
     }
+    // 二级页 entry 的 content lambda 只建一次、捕获首次的 uiState：
+    // 页面停留期间配置/状态变化（如增强救砖开启、保底回滚）传不进去，
+    // 界面 UI 就不跟着更新。包成稳定 State 引用，页面里读 .value 拿最新值。
+    val uiStateLive = rememberUpdatedState(uiState)
     // settings.conf 的写入不能并发：连点几下会同时跑好几条 sed 互相踩。
     // 回读也要认人 —— 每次写入带一个序号，只有「我还是这个 key 的最新一次」才收尾，
     // 否则先前那次的回读会把后一次刚点的值连同 pending 一起冲掉（表现就是闪回旧值）。
@@ -854,7 +860,6 @@ fun App() {
                     return@launch
                 }
                 LogConfig.targetPath = real
-                LogConfig.targetSize = Logcat.sizeOf(real)
                 LogConfig.targetPkg = pkg
                 LogConfig.save(context)
                 AppLog.i("测试", "已选择待测apk ${java.io.File(real).name}")
@@ -862,25 +867,32 @@ fun App() {
                 return@launch
             }
 
-            // 界面页的待测：同样不留副本 只记真实路径
-            // 开跑那一刻再去找 原文件被挪走 / 删掉 就当场提示重选
+            // 界面页的待测：先复制到临时目录并统一还原成 .apk，原文件不动
+            // 下载器留下的 apk.1 不对外传递 模块端只认 .apk 后缀
             if (target == PickerTarget.TARGET) {
-                val real = withContext(Dispatchers.IO) { folderPathOf(context, uri) }
-                if (real.isNullOrBlank()) {
-                    AppLog.i("测试", "选择失败 管理器没给出真实路径")
+                val file = withContext(Dispatchers.IO) { copyPickedFile(context, uri) }
+                if (file == null) {
+                    AppLog.i("测试", "选择失败 读取不到文件")
                     toast(
                         context,
                         pickFailToast(
                             context,
-                            t("这个管理器没给出真实路径 换 MT 的 root 模式再选一次", "This manager gave no real path — pick again with MT's root mode"),
+                            t("读取失败 这个文件管理器给的地址打不开 换一个再试", "Read failed — the address from that manager won't open, try another"),
                         ),
                     )
                     return@launch
                 }
+                if (!file.looksLikeApk()) {
+                    AppLog.i("测试", "选择失败 不是 apk")
+                    withContext(Dispatchers.IO) { file.delete() }
+                    toast(context, t("不是 apk 请选择后缀为 apk 的安装包", "Not an apk — pick a package with the apk extension"))
+                    return@launch
+                }
                 // 只读一次做校验：不是系统界面的一律不收
-                val pkg = withContext(Dispatchers.IO) { packageOfUri(context, uri, real) }
+                val pkg = withContext(Dispatchers.IO) { packageNameOf(context, file) }
                 if (pkg != SYSTEMUI_PACKAGE) {
                     AppLog.i("测试", if (pkg == null) "选择失败 不是有效 apk" else "选择失败 包名 $pkg 不是系统界面")
+                    withContext(Dispatchers.IO) { file.delete() }
                     toast(
                         context,
                         if (pkg == null) t("这个文件不是有效的 apk", "Not a valid apk file")
@@ -888,7 +900,7 @@ fun App() {
                     )
                     return@launch
                 }
-                applyPicked(target, real)
+                applyPicked(target, file.absolutePath)
                 return@launch
             }
 
@@ -960,24 +972,24 @@ fun App() {
     // 原来直接写在 MainScaffold 参数里 二级页拿不到 所以提到这儿
     val setConfCb: (String, String) -> Unit = { k, v -> writeConf(k, v) }
     val rescueToggleCb: (Boolean) -> Unit = { off ->
-        pendingConf = pendingConf + ("RESCUE_OFF" to if (off) "1" else "0")
-        val seq = nextConfSeq("RESCUE_OFF")
+        val limit = if (off) RESCUE_BLOCK_LIMIT else CRASH_LIMIT_MANUAL
+        pendingConf = pendingConf + ("CRASH_LIMIT" to limit.toString())
+        val seq = nextConfSeq("CRASH_LIMIT")
         scope.launch {
             val out = confWriteLock.withLock { Module.setRescueOff(off) }
             delay(1000)
-            if (confSeq["RESCUE_OFF"] != seq) return@launch
-            pendingConf = pendingConf - "RESCUE_OFF"
-            // 这个值在 AMS 里 不在 settings.conf，ctl 自己会 dumpsys 复核才回 OK，
-            // 所以成功时不必再拉全量状态；只有失败才回读一次 把开关还原成真实值
+            if (confSeq["CRASH_LIMIT"] != seq) return@launch
+            pendingConf = pendingConf - "CRASH_LIMIT"
+            // 屏蔽状态由崩溃上限派生（写成 999999 即已屏蔽），
+            // 成功后按 App 自己回读确认的值乐观看待；失败才重新读一次真实状态
             if (out.contains("OK")) {
-                state = state.withConf("RESCUE_OFF", if (off) "1" else "0")
+                state = state.withConf("CRASH_LIMIT", limit.toString())
             } else {
-                // 失败不弹 toast：开关自己弹回就是反馈，脚本原文只进日志
                 val fresh = runCatching { Module.readState() }.getOrNull()
                 if (fresh != null) state = fresh
                 AppLog.e(
                     "配置",
-                    "写入失败 已按实际配置还原 RESCUE_OFF 期望=$off 输出=${firstLine(out)}",
+                    "写入失败 已按实际配置还原 期望=$limit 输出=${firstLine(out)}",
                 )
             }
         }
@@ -1035,7 +1047,7 @@ fun App() {
     ) {
         entry<Route.Main> {
             MainScaffold(
-                state = uiState,
+                state = uiStateLive.value,
                 stateLoaded = stateLoaded,
                 rootOk = rootOk,
                 busy = busy,
@@ -1163,7 +1175,7 @@ fun App() {
             // 必须传 uiState：它叠了 pendingConf（刚点下去还没写盘的值）
             // 传裸 state 的话 写盘那一秒里回读到的还是旧值 连着点几次就会被甩回去
             InterfaceSettingsPage(
-                state = uiState,
+                state = uiStateLive.value,
                 onBack = { backStack.removeLastOrNull() },
                 onOpenVolumeCheck = { push(Route.VolumeCheck) },
                 onSetConf = setConfCb,
@@ -1187,7 +1199,7 @@ fun App() {
             VolumeTest(
                 onBack = { backStack.removeLastOrNull() },
                 onPassed = { scope.launch { runCatching { refresh() } } },
-                alreadyPassed = uiState.volumeAssessed && !volStale,
+                alreadyPassed = uiStateLive.value.volumeAssessed && !volStale,
                 stale = volStale,
             )
         }

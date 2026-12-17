@@ -64,6 +64,8 @@ object Logcat {
             }
             // 上次异常退出留下的待测副本 平时留着给下次复用 只有超限才修剪
             pruneStage()
+            // 老版本放救砖副本的目录（files/apk） 迁移到 files/rescueapk 后整块清掉
+            java.io.File(context.filesDir, ApkStore.LEGACY_DIR).deleteRecursively()
         }
     }
 
@@ -1006,7 +1008,6 @@ object LogConfig {
     var rescuePath by mutableStateOf("")
     var rescueSize by mutableStateOf(0L)
     var targetPath by mutableStateOf("")
-    var targetSize by mutableStateOf(0L)
 
     /** 待测 apk 自己的包名 用来判断是不是 miui.systemui.plugin */
     var targetPkg by mutableStateOf("")
@@ -1030,7 +1031,6 @@ object LogConfig {
         rescuePath = p.getString("rescue_path", "").orEmpty()
         rescueSize = p.getLong("rescue_size", 0L)
         targetPath = p.getString("target_path", "").orEmpty()
-        targetSize = p.getLong("target_size", 0L)
         targetPkg = p.getString("target_pkg", "").orEmpty()
         componentRescue = p.getString("component_rescue", "").orEmpty()
     }
@@ -1042,7 +1042,6 @@ object LogConfig {
             putString("rescue_path", rescuePath)
             putLong("rescue_size", rescueSize)
             putString("target_path", targetPath)
-            putLong("target_size", targetSize)
             putString("target_pkg", targetPkg)
             putString("component_rescue", componentRescue)
         }.apply()
@@ -1126,6 +1125,8 @@ object LastRun {
     /** 结论翻成一句人话（现取现译 语言一换立即跟着换） */
     fun text(): String = when (result) {
         "rescued" -> t("已自动救砖", "Rescued automatically")
+        "rolled_back" -> t("已回滚到预装版", "Rolled back to preinstalled")
+        "rollback_failed" -> t("回滚失败", "Rollback failed")
         "rescue_failed" -> t("救砖失败", "Rescue failed")
         "crash" -> t("检测到崩溃 未执行救砖", "Crash detected — no rescue")
         "no_crash" -> t("未检测到崩溃", "No crash detected")
@@ -1148,7 +1149,7 @@ object ApkStore {
     const val RESCUE_DIR = "rescueapk"
 
     /** 老版本放副本的地方（files/apk/rescue.apk）换了新目录后要顺手清掉 */
-    private const val LEGACY_DIR = "apk"
+    const val LEGACY_DIR = "apk"
 
     fun rescueDir(context: Context): java.io.File =
         java.io.File(context.filesDir, RESCUE_DIR).apply { mkdirs() }

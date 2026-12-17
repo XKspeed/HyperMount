@@ -349,7 +349,6 @@ object McpTools {
         val logPkg = if (pkg == Logcat.PLUGIN_PKG) Logcat.DEFAULT_PKG else pkg
 
         LogConfig.targetPath = dst.absolutePath
-        LogConfig.targetSize = dst.length()
         LogConfig.targetPkg = pkg
         LogConfig.save(context)
 

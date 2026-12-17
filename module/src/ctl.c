@@ -62,7 +62,6 @@ static char p_watchd[PATH_MAX];
 static char p_actiond[PATH_MAX];
 static char p_hm[PATH_MAX];
 static char p_logd[PATH_MAX];
-static char p_limit_cache[PATH_MAX];
 /* 音量键校验的异步探测：pid / 结果 / 结果临时文件 / 取消标记 */
 static char p_check_pid[PATH_MAX];
 static char p_check_out[PATH_MAX];
@@ -624,158 +623,6 @@ static int probe_key(const char *devs, int keycode, int sec,
     return r;
 }
 
-/* ---------------- AMS 崩溃上限 ---------------- */
-
-/*
- * 这个值同时存在两处：
- *   device_config activity_manager          —— AMS 运行期真正读的那份
- *   settings global activity_manager_constants —— 开机时被映射进 device_config
- *
- * Android 10 之后 AMS 只监听 DeviceConfig 的变更；改 global 要靠 system_server
- * 里的 SettingsToPropertiesMapper 转一道。HyperOS 上这一道经常不转，
- * 结果就是「写了 999999，AMS 里还是 30」，开关看着写成功、回读又弹回去。
- * 所以写的时候两份都写，读的时候按 device_config → global → dumpsys 依次退。
- */
-
-static int dc_put(const char *key, const char *val) {
-    char *a[] = {"/system/bin/cmd", "device_config", "put",
-                 "activity_manager", (char *)key, (char *)val, NULL};
-    if (run_capture(a, NULL, 0) == 0) return 0;
-    /* 极老的系统没有 cmd，直连二进制再试一次 */
-    char *b[] = {"/system/bin/device_config", "put",
-                 "activity_manager", (char *)key, (char *)val, NULL};
-    return run_capture(b, NULL, 0) == 0 ? 0 : -1;
-}
-
-static int dc_get(const char *key, char *buf, size_t cap) {
-    buf[0] = 0;
-    char *a[] = {"/system/bin/cmd", "device_config", "get",
-                 "activity_manager", (char *)key, NULL};
-    if (run_capture(a, buf, cap) == 0) return 0;
-    char *b[] = {"/system/bin/device_config", "get",
-                 "activity_manager", (char *)key, NULL};
-    return run_capture(b, buf, cap) == 0 ? 0 : -1;
-}
-
-/* 最后的兜底：老系统没有 device_config，只能问 dumpsys */
-static int read_limit_dumpsys(void) {
-    char *out = malloc(1 << 20);
-    if (!out) return -1;
-    char *argv[] = {"/system/bin/dumpsys", "activity", "settings", NULL};
-    int rc = run_capture(argv, out, 1 << 20);
-    int val = -1;
-    if (rc == 0) {
-        char *p = strstr(out, "process_crash_count_limit=");
-        if (p) val = (int)strtol(p + strlen("process_crash_count_limit="), NULL, 10);
-    }
-    free(out);
-    return val;
-}
-
-/* 读当前上限：device_config 优先，其次 global 那条串，最后 dumpsys */
-static int ams_read_limit(void) {
-    char buf[512];
-    if (dc_get("process_crash_count_limit", buf, sizeof buf) == 0) {
-        char *s = trim(buf);
-        if (*s && strcasecmp(s, "null") != 0) {
-            int v = (int)strtol(s, NULL, 10);
-            if (v > 0) return v;
-        }
-    }
-    char *a[] = {"/system/bin/settings", "get", "global",
-                 "activity_manager_constants", NULL};
-    if (run_capture(a, buf, sizeof buf) == 0) {
-        char *p = strstr(buf, "process_crash_count_limit=");
-        if (p) {
-            int v = (int)strtol(p + strlen("process_crash_count_limit="), NULL, 10);
-            if (v > 0) return v;
-        }
-    }
-    return read_limit_dumpsys();
-}
-
-/* 写一个上限，返回写完回读到的真实值（-1 = 读不到）
- * 每一步的返回码留着，失败时 diag_limit() 打出来给用户贴日志 */
-static int g_put_rc = -99, g_dc_rc = -99;
-static char g_put_out[256];
-
-static int ams_apply_limit(int limit) {
-    char val[16], conf[192];
-    snprintf(val, sizeof val, "%d", limit);
-    snprintf(conf, sizeof conf,
-             "process_crash_count_limit=%d,min_crash_interval=120000,"
-             "process_crash_count_reset_interval=43200000", limit);
-    char *a[] = {"/system/bin/settings", "put", "global",
-                 "activity_manager_constants", conf, NULL};
-    g_put_out[0] = 0;
-    g_put_rc = run_capture(a, g_put_out, sizeof g_put_out);
-    int rc = dc_put("process_crash_count_limit", val);
-    g_dc_rc = rc;
-    dc_put("min_crash_interval", "120000");
-    dc_put("process_crash_count_reset_interval", "43200000");
-    /* 值从 DeviceConfig 回灌到 AMS 要一小会儿，等它落定再回读 */
-    usleep(300000);
-    return ams_read_limit();
-}
-
-/* 读不到时把三条读取路径和两条写入路径的原始结果全打出来
- * App 只 toast 第一行，完整内容在 App 日志里，贴过来就知道卡在哪一步 */
-static void diag_limit(void) {
-    char buf[256];
-    char *a[] = {"/system/bin/cmd", "device_config", "get",
-                 "activity_manager", "process_crash_count_limit", NULL};
-    if (run_capture(a, buf, sizeof buf) == 0) {
-        char *s = trim(buf);
-        printf("  diag dc-get=%s\n", *s ? s : L("common_empty"));
-    } else {
-        printf("%s", L("diag_dc_fail"));
-    }
-    char *b[] = {"/system/bin/settings", "get", "global",
-                 "activity_manager_constants", NULL};
-    if (run_capture(b, buf, sizeof buf) == 0) {
-        char *s = trim(buf);
-        printf("  diag global-get=%s\n", *s ? s : L("common_empty"));
-    } else {
-        printf("%s", L("diag_global_fail"));
-    }
-    printf("  diag dumpsys=%d\n", read_limit_dumpsys());
-    char line[256];
-    size_t j = 0;
-    for (const char *p = g_put_out; *p && j + 1 < sizeof line; p++) {
-        line[j++] = (*p == '\n' || *p == '\r') ? ' ' : *p;
-    }
-    line[j] = 0;
-    char *po = trim(line);
-    printf("  diag put-rc=%d dc-put-rc=%d\n", g_put_rc, g_dc_rc);
-    if (*po) printf("  diag put-says=%s\n", po);
-}
-
-/*
- * App 每 1.5 秒问一次状态，每次都跑 device_config 也是 fork
- * 所以这里缓存 30 秒；写配置时（rescue on/off）直接把回读值写进缓存。
- */
-static int limit_cached(void) {
-    struct stat st;
-    if (stat(p_limit_cache, &st) == 0 && time(NULL) - st.st_mtime < 30) {
-        char *s = slurp(p_limit_cache);
-        if (s) {
-            int v = (int)strtol(s, NULL, 10);
-            free(s);
-            if (v > 0) return v;
-        }
-    }
-    int v = ams_read_limit();
-    if (v > 0) {
-        FILE *f = fopen(p_limit_cache, "w");
-        if (f) { fprintf(f, "%d\n", v); fclose(f); }
-    }
-    return v;
-}
-
-static void limit_store(int v) {
-    FILE *f = fopen(p_limit_cache, "w");
-    if (f) { fprintf(f, "%d\n", v); fclose(f); }
-}
 /* ================= 命令实现 ================= */
 
 static int copy_file(const char *src, const char *dst) {
@@ -1006,58 +853,6 @@ static int cmd_stop(void) {
 
     printf("%s\n", st ? L("state_stopped") : L("state_not_running"));
     return 0;
-}
-
-static int cmd_rescue(const char *action, const char *arg) {
-    if (!action || strcmp(action, "get") == 0) {
-        int v = limit_cached();
-        if (v < 0) printf("limit=unknown\n"); else printf("limit=%d\n", v);
-        printf("state=%s\n", (v > 100) ? "off" : "on");
-        return 0;
-    }
-    if (strcmp(action, "off") == 0) {
-        int now = ams_apply_limit(999999);
-        if (now > 100) {
-            limit_store(now);
-            printf(L("ok_rescue_on"), i18n_num(now));
-            return 0;
-        }
-        /* 没写进去就别骗缓存：留下真实值，开关会如实弹回并由 App 提示 */
-        if (now > 0) limit_store(now);
-        if (now > 0) printf(L("fail_rescue_on_limit"), i18n_num(now));
-        else printf("%s", L("fail_rescue_on_noread"));
-        diag_limit();
-        return 1;
-    }
-    if (strcmp(action, "on") == 0) {
-        /*
-         * 恢复成多少要跟运行模式走：
-         * 「日志 + 救砖」靠音量键，上限得留在 30，写回 12 会让救砖来不及
-         * 其它模式回到系统默认 12。参数优先，App 当前模式值可以直接传进来。
-         */
-        int limit = 12;
-        if (arg && *arg) {
-            int v = (int)strtol(arg, NULL, 10);
-            if (v > 0 && v <= 100) limit = v;
-        } else {
-            char m[16];
-            conf_get("LOG_MODE", m, sizeof m, "0");
-            if (atoi(m) >= 2) limit = 30;
-        }
-        int now = ams_apply_limit(limit);
-        if (now > 0 && now <= 100) {
-            limit_store(now);
-            printf(L("ok_rescue_off"), i18n_num(now));
-            return 0;
-        }
-        if (now > 0) limit_store(now);
-        if (now > 0) printf(L("fail_rescue_off_limit"), i18n_num(now));
-        else printf("%s", L("fail_rescue_off_noread"));
-        diag_limit();
-        return 1;
-    }
-    printf(L("fail_unknown_action"), action);
-    return 1;
 }
 
 /* 读 watch.state 里的 since/count */
@@ -1461,11 +1256,6 @@ static int cmd_boot(void) {
     printf("##STATUS\n");
     print_status_block();
 
-    printf("##RESCUE\n");
-    int lim = limit_cached();
-    if (lim < 0) printf("limit=unknown\n"); else printf("limit=%d\n", lim);
-    printf("state=%s\n", (lim > 100) ? "off" : "on");
-
     printf("##ENV\n");
     prop("ro.build.version.release", buf, sizeof buf);
     printf("android_ver=%s\n", buf);
@@ -1681,14 +1471,8 @@ static int cmd_check(const char *sub, const char *a2, const char *a3) {
         prop("ro.build.version.release", b, sizeof b);
         char android_ver[PROP_VALUE_MAX];
         snprintf(android_ver, sizeof android_ver, "%s", b);
-        prop("ro.build.version.sdk", b, sizeof b);
-        char android_sdk[PROP_VALUE_MAX];
-        snprintf(android_sdk, sizeof android_sdk, "%s", b);
         prop("ro.mi.os.version.name", os, sizeof os);
         if (!os[0]) prop("ro.miui.ui.version.name", os, sizeof os);
-        prop("ro.product.device", b, sizeof b);
-        char device[PROP_VALUE_MAX];
-        snprintf(device, sizeof device, "%s", b);
         time_t t = time(NULL);
         struct tm tmv;
         localtime_r(&t, &tmv);
@@ -1697,9 +1481,7 @@ static int cmd_check(const char *sub, const char *a2, const char *a3) {
 
         conf_set("VOLUME_CHECK_ASSESS", "1");
         conf_set("CHECK_ANDROID_VER", android_ver);
-        conf_set("CHECK_ANDROID_SDK", android_sdk);
         conf_set("CHECK_OS_NAME", os);
-        conf_set("CHECK_DEVICE", device);
         conf_set("CHECK_TIME", tm);
         if (a2 && *a2) conf_set("VOL_UP_DEV", a2);
         if (a3 && *a3) conf_set("VOL_DOWN_DEV", a3);
@@ -1751,9 +1533,7 @@ static int cmd_check(const char *sub, const char *a2, const char *a3) {
         strftime(tm, sizeof tm, "%Y-%m-%d %H:%M", &tmv);
         conf_set("VOLUME_CHECK_ASSESS", "1");
         conf_set("CHECK_ANDROID_VER", android_ver);
-        conf_set("CHECK_ANDROID_SDK", android_sdk);
         conf_set("CHECK_OS_NAME", os);
-        conf_set("CHECK_DEVICE", dev);
         conf_set("CHECK_TIME", tm);
         printf("%s", L("result_verify_ok"));
         return 0;
@@ -1769,7 +1549,7 @@ static void usage(void) {
     printf("%s", L("ctl_usage"));
     printf("%s", L("ctl_usage_ls"));
     printf("%s", L("ctl_usage_status"));
-    printf("%s", L("ctl_usage_rescue"));
+    printf("%s", L("ctl_usage_watch"));
     printf("  check env|keys|scan|up|down|save [up] [down]|verify\n");
     /* 署名：只在中文环境打，跟安装提示保持一致 */
     if (i18n_system_is_zh()) {
@@ -1839,7 +1619,6 @@ int main(int argc, char **argv) {
     join(p_actiond, sizeof p_actiond, moddir, "bin/actiond");
     join(p_hm, sizeof p_hm, moddir, "bin/hm");
     join(p_logd, sizeof p_logd, moddir, "bin/logd");
-    join(p_limit_cache, sizeof p_limit_cache, workdir, "limit.cache");
     join(p_check_pid, sizeof p_check_pid, workdir, "check.pid");
     join(p_check_out, sizeof p_check_out, workdir, "check.out");
     join(p_check_tmp, sizeof p_check_tmp, workdir, "check.out.tmp");
@@ -1858,7 +1637,6 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "status") == 0) return cmd_status();
     if (strcmp(cmd, "output") == 0) return cmd_output(a1);
     if (strcmp(cmd, "stop") == 0) return cmd_stop();
-    if (strcmp(cmd, "rescue") == 0) return cmd_rescue(a1, a2);
     if (strcmp(cmd, "watch") == 0) return cmd_watch(a1, a2);
     if (strcmp(cmd, "boot") == 0) return cmd_boot();
     if (strcmp(cmd, "boot-start") == 0) return cmd_boot_start();
