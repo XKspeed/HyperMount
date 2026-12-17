@@ -1067,9 +1067,9 @@ fun App() {
                     // 不拦住的话用户看到「已启动」但状态立刻变回未运行，根本猜不到原因
                     if (uiState.logMode == "0") {
                         scope.launch {
-                            if (UiFeedback.show(t("运行模式是完全禁用，先改成「日志 + 救砖」", "Run mode is fully disabled — switch to \"Logs + rescue\" first"), t("去设置", "Settings"))) {
-                                // 运行模式在「设置 → 界面设置」里 先切到设置页
-                                jumpTab = 2
+                            if (UiFeedback.show(t("运行模式是完全禁用，先改成「日志 + 救砖」", "Run mode is fully disabled — switch to \"Logs + rescue\" first"), t("去界面设置", "Interface settings"))) {
+                                // 运行模式已挪到「界面 → 界面设置」二级页 直接推该页
+                                push(Route.InterfaceSettings)
                             }
                         }
                         return@start
@@ -1634,6 +1634,25 @@ private fun MainScaffold(
     val moduleLatestLive = rememberUpdatedState(moduleLatest)
     val latestLive = rememberUpdatedState(latest)
     val checkingUpdateLive = rememberUpdatedState(checkingUpdate)
+    // 回调同理：缓存 Scene 抓住的首次 lambda 会闭包捕获首次的 uiState（logMode 初始 "0"），
+    // 表现为「iOS 下开始测试被日志模式拦住」这类读旧值的问题。这里只让缓存保留 UI 状态，
+    // 数据与回调都包成稳定 State 引用，页面每次重组/回调时取 .value 拿最新值。
+    val onStartLive = rememberUpdatedState(onStart)
+    val onStopLive = rememberUpdatedState(onStop)
+    val onPickRescueLive = rememberUpdatedState(onPickRescue)
+    val onPickTargetLive = rememberUpdatedState(onPickTarget)
+    val onPickMainTargetLive = rememberUpdatedState(onPickMainTarget)
+    val onOpenInterfaceSettingsLive = rememberUpdatedState(onOpenInterfaceSettings)
+    val onOpenVolumeCheckLive = rememberUpdatedState(onOpenVolumeCheck)
+    val onExportModuleLive = rememberUpdatedState(onExportModule)
+    val onOpenConfigLive = rememberUpdatedState(onOpenConfig)
+    val onOpenUiSettingsLive = rememberUpdatedState(onOpenUiSettings)
+    val onOpenDebugLive = rememberUpdatedState(onOpenDebug)
+    val onOpenCacheLive = rememberUpdatedState(onOpenCache)
+    val onOpenMcpLive = rememberUpdatedState(onOpenMcp)
+    val onOpenAboutLive = rememberUpdatedState(onOpenAbout)
+    val onCheckUpdateLive = rememberUpdatedState(onCheckUpdate)
+    val onSetConfLive = rememberUpdatedState(onSetConf)
     val iosHeaderMotion = remember {
         GlasmioNavHeaderMotion(startTab) { from, to, pop ->
             val f = from as? Int ?: -1
@@ -1722,6 +1741,7 @@ private fun MainScaffold(
         // 两种底栏高度不同：标准条 64dp 贴底 液态玻璃悬浮条再加 6dp 呼吸，
         // 统一按实测的底栏顶边给内容留白，换样式不会差一截
         val pagePadding = PaddingValues(bottom = bottomBarTopOffset())
+        val pagePaddingLive = rememberUpdatedState(pagePadding)
         // 主页内容采样层：只喂 iOS 底栏玻璃 + scaffold header 按钮。弹层统一读 App 根部的 rootBlurBackdrop。
         val iosBackdrop = rememberIosBackdrop()
         // 顶栏模糊/标题玻璃专用：只录页面内容，顶栏层在它的宿主之外采样。
@@ -1875,7 +1895,7 @@ private fun MainScaffold(
                 when (page) {
                     // 界面：选救砖 / 待测 与启动测试
                     0 -> HomePage(
-                        padding = pagePadding,
+                        padding = pagePaddingLive.value,
                         // iOS 下大标题保留（它是顶栏的展开态），只把折叠顶栏交给外壳
                         showTopBar = !iosStyle,
                         iosTitle = iosStyle,
@@ -1885,44 +1905,44 @@ private fun MainScaffold(
                         rootOk = rootOkLive.value,
                         busy = busyLive.value,
                         moduleLatest = moduleLatestLive.value,
-                        onOpenAbout = onOpenAbout,
-                        onPickRescue = onPickRescue,
-                        onPickTarget = onPickTarget,
-                        onStart = onStart,
-                        onStop = onStop,
-                        onOpenSettings = onOpenInterfaceSettings,
-                        onOpenVolumeCheck = onOpenVolumeCheck,
-                        onExportModule = onExportModule,
+                        onOpenAbout = { onOpenAboutLive.value() },
+                        onPickRescue = { onPickRescueLive.value() },
+                        onPickTarget = { onPickTargetLive.value() },
+                        onStart = { onStartLive.value() },
+                        onStop = { onStopLive.value() },
+                        onOpenSettings = { onOpenInterfaceSettingsLive.value() },
+                        onOpenVolumeCheck = { onOpenVolumeCheckLive.value() },
+                        onExportModule = { onExportModuleLive.value() },
                     )
 
                     // 主页：自己的测试脚本 自带开抓与自动回滚 不碰模块守护
                     1 -> MainPage(
-                        padding = pagePadding,
+                        padding = pagePaddingLive.value,
                         showTopBar = !iosStyle,
                         iosTitle = iosStyle,
                         onCollapse = if (iosStyle) { p -> iosTitleProgresses[page].floatValue = p } else null,
                         state = stateLive.value,
                         rootOk = rootOkLive.value,
                         latest = latestLive.value,
-                        onOpenAbout = onOpenAbout,
-                        onPickTarget = onPickMainTarget,
-                        onOpenConfig = onOpenConfig,
+                        onOpenAbout = { onOpenAboutLive.value() },
+                        onPickTarget = { onPickMainTargetLive.value() },
+                        onOpenConfig = { onOpenConfigLive.value() },
                     )
 
                     // 设置：运行 / 自动救砖 / 外观 / 调试 / 关于入口
                     else -> SettingsPage(
-                        padding = pagePadding,
+                        padding = pagePaddingLive.value,
                         showTopBar = !iosStyle,
                         iosTitle = iosStyle,
                         onCollapse = if (iosStyle) { p -> iosTitleProgresses[page].floatValue = p } else null,
                         state = stateLive.value,
-                        onSetConf = onSetConf,
-                        onOpenUiSettings = onOpenUiSettings,
-                        onOpenDebug = onOpenDebug,
-                        onOpenCache = onOpenCache,
-                        onOpenMcp = onOpenMcp,
-                        onOpenAbout = onOpenAbout,
-                        onCheckUpdate = onCheckUpdate,
+                        onSetConf = { k, v -> onSetConfLive.value(k, v) },
+                        onOpenUiSettings = { onOpenUiSettingsLive.value() },
+                        onOpenDebug = { onOpenDebugLive.value() },
+                        onOpenCache = { onOpenCacheLive.value() },
+                        onOpenMcp = { onOpenMcpLive.value() },
+                        onOpenAbout = { onOpenAboutLive.value() },
+                        onCheckUpdate = { onCheckUpdateLive.value() },
                         checkingUpdate = checkingUpdateLive.value,
                     )
                 }

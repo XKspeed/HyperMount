@@ -644,3 +644,13 @@
 2. **改后**：`App.kt` 用 `iosTitleProgresses = remember { List(3) { mutableFloatStateOf(0f) } }` 按 tab 各存一份进度；`iosTitleProgress` 直接取 `iosTitleProgresses[selected].floatValue`；三个页面 `onCollapse = { p -> iosTitleProgresses[page].floatValue = p }` 不再按 selected 过滤（各写自己的槽位，互不干扰）；`LaunchedEffect(selected)` 只重置重启键确认（`iosKillArmed`），不再清顶栏进度。切页时取目标 tab 自己的进度：设置页收起态切到组件页（组件页未滚动）仍为展开态，切回设置页则按保存值恢复小顶栏与模糊。
 3. **日志口径**：iOS 主题为测试版特性，正式版用户无感知，`update.md` 不写条目。
 4. **验证**：`assembleDebug --offline` 通过。**尚未实机验证**——需用户确认：①设置页滚到小顶栏 → 切组件/界面页 → 切回，小顶栏与顶部模糊保留；②组件页未滚动时从设置页切过去，顶栏仍是展开态、无残留模糊。未提交未推送。
+
+### 2026-12-17 批二十三（修 iOS 开始测试读旧 logMode 被拦 + 拦截跳转改到界面设置）
+
+> 用户反馈：iOS 主题下系统界面页点「开始测试」被日志模式拦截，HyperOS 主题正常；且拦截提示的跳转点错位置（运行模式早先已从「设置」挪到「界面 → 界面设置」）。仅 App 端；模块端不动。
+
+0. **根因（缓存）**：iOS 一级页走官方 NavDisplay + `retainedTabKeys` 缓存 Scene，`pageContent(page)` 闭包被缓存，闭包里的普通 lambda 参数（`onStart` 等）是首次组合那份，它又闭包捕获了首次 `uiState`（模块状态尚未加载，`logMode` 默认 `"0"`）。之后状态加载为实际档位，回调仍是旧闭包 → 判定 `uiState.logMode == "0"` 为真被拦。此前批十八/十九只给 `state / stateLoaded / rootOk / busy / moduleLatest / latest / checkingUpdate` 包了 `rememberUpdatedState`，回调与 `pagePadding` 漏包。HyperOS 走 HorizontalPager 每次用新 `pageContent`，所以不复现。
+1. **改前**：`pageContent` 里 `onStart = onStart`、`onOpenAbout = onOpenAbout`、`onSetConf = onSetConf`、`padding = pagePadding` 等直接引用首次闭包；日志模式拦截跳转 `jumpTab = 2`（切到设置 tab，但「运行模式」已不在设置页），按钮文案「去设置」。
+2. **改后**：`MainScaffold` 内给所有跨缓存回调补 `rememberUpdatedState`（`onStart / onStop / onPickRescue / onPickTarget / onPickMainTarget / onOpenInterfaceSettings / onOpenVolumeCheck / onExportModule / onOpenConfig / onOpenUiSettings / onOpenDebug / onOpenCache / onOpenMcp / onOpenAbout / onCheckUpdate / onSetConf`）以及 `pagePaddingLive`；`pageContent` 传给三页的参数全部改成 `{ xxxLive.value() }` 包装（缓存里只留 UI 状态，回调取最新）。App 端 `onStart` 的日志模式拦截改为 `push(Route.InterfaceSettings)`，按钮文案改「去界面设置 / Interface settings」。
+3. **日志口径**：iOS 主题与界面调整为测试版特性，正式版无感知，`update.md` 不写条目。
+4. **验证**：`assembleDebug --offline` 通过。**尚未实机验证**——需用户确认：①iOS 下运行模式为「日志 + 救砖」时，系统界面页点开始测试能正常启动，不再被拦；②运行模式为「完全禁用」时仍被拦截，点「去界面设置」直接打开界面设置二级页（不是切到设置 tab）；③HyperOS 主题行为不变。未提交未推送。
