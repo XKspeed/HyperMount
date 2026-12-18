@@ -396,6 +396,40 @@ object Module {
     }
 
     /**
+     * 救回系统界面组件（组件守护观察期按音量+ 时触发）
+     *
+     * 有救砖组件 [rescueApk] 就装回它（先复制到 /data/local/tmp 绕开 fuse，和脚本
+     * recover() 一致），没有就走 [rollbackComponent] 回系统预装版。区别是这里由用户
+     * 按键触发、不走崩溃自动判定。
+     *
+     * 返回 null = 成功，否则一句能直接显示的原因。
+     */
+    suspend fun rescueComponent(rescueApk: String): String? = withContext(Dispatchers.IO) {
+        if (rescueApk.isBlank() || !Logcat.exists(rescueApk)) {
+            return@withContext rollbackComponent()
+        }
+        val cmd = """
+            RAPK=${Root.q(rescueApk)}
+            TMP=/data/local/tmp/hm_rescue.apk
+            rm -f "@TMP"
+            cp -f "@RAPK" "@TMP" 2>/dev/null || { echo "FAIL 救砖组件复制失败"; exit 1; }
+            [ -s "@TMP" ] || { echo "FAIL 救砖组件为空"; exit 1; }
+            pm install -r -d -t "@TMP" >/dev/null 2>&1
+            RC=@?
+            rm -f "@TMP"
+            [ "@RC" -eq 0 ] || { echo "FAIL 装回失败 exit=@RC"; exit 1; }
+            killall com.android.systemui 2>/dev/null
+            echo "OK"
+        """.trimIndent().replace("@", "$")
+        val out = logged("rescue component") { Root.exec(cmd) }
+        when {
+            out.lineSequence().any { it.trim() == "OK" } -> null
+            else -> out.lineSequence().firstOrNull { it.contains("FAIL") }?.trim()
+                ?: t("装回组件失败", "Failed to restore component")
+        }
+    }
+
+    /**
      * 直接救砖（SystemUI 本体）
      *
      * 把模块根那份已经选好的救砖包 MiuiSystemUI.apk 原地覆盖回挂载点，再重启 SystemUI。
@@ -490,6 +524,45 @@ object Module {
 
     suspend fun watchStop(): String = logged("watch stop") { Root.ctl("watch stop") }
 
+    /** App 存活看门狗：任一全局常驻开着时启用，App 被杀后由模块 root 进程拉回前台 */
+    suspend fun keepAliveStart(): String = logged("keepalive start") {
+        Root.ctl("keepalive start")
+    }
+
+    suspend fun keepAliveStop(): String = logged("keepalive stop") {
+        Root.ctl("keepalive stop")
+    }
+
+    data class KeepAliveStatus(val supported: Boolean, val running: Boolean, val enabled: Boolean)
+
+    suspend fun keepAliveStatus(): KeepAliveStatus = withContext(Dispatchers.IO) {
+        val out = runCatching { Root.ctl("keepalive status") }.getOrDefault("")
+        var st = KeepAliveStatus(false, false, false)
+        out.lineSequence().forEach { line ->
+            val key = line.substringBefore('=', "")
+            val value = line.substringAfter('=', "").trim()
+            st = when (key) {
+                "support" -> st.copy(supported = value == "1")
+                "running" -> st.copy(running = value == "1" || value.toLongOrNull()?.let { it > 0 } == true)
+                "enabled" -> st.copy(enabled = value == "1")
+                else -> st
+            }
+        }
+        st
+    }
+
+    /**
+     * 对账 App 存活看门狗：任一全局常驻（模块 watchd / 组件常驻）开着就启用。
+     * 两个开关互斥，切完任意一个都调一次，避免各自维护状态打架。
+     */
+    suspend fun syncKeepAlive() {
+        val interfaceOn = runCatching { watchStatus().running }.getOrDefault(false)
+        val want = interfaceOn || ComponentWatch.enabled
+        val cur = runCatching { keepAliveStatus() }.getOrDefault(KeepAliveStatus(false, false, false))
+        if (want && !cur.enabled) keepAliveStart()
+        else if (!want && cur.enabled) keepAliveStop()
+    }
+
     suspend fun watchStatus(): WatchStatus = withContext(Dispatchers.IO) {
         val out = runCatching { Root.ctl("watch status") }.getOrDefault("")
         var st = WatchStatus()
@@ -573,7 +646,16 @@ object Module {
         Root.exec("${Root.q(Root.HM)} ctl check probe $which")
     }
 
-    /** 取异步探测结果：`WAIT` 还在等键；`OK <设备>` / 错误文案 / `CANCELLED` */
+    /**
+     * 观察期持续等键：立即返回 STARTED，后台同时盯音量+/−，[seconds] 秒超时。
+     * 结果用 [checkResult] 取（UP / DOWN / TIMEOUT / CANCELLED），[checkCancel] 可掐掉。
+     * 和 checkProbe 共用一套 pid/out/cancel 文件，同一时刻只跑一条。
+     */
+    suspend fun checkWatch(seconds: Int): String = withContext(Dispatchers.IO) {
+        Root.exec("${Root.q(Root.HM)} ctl check watch $seconds")
+    }
+
+    /** 取异步探测结果：`WAIT` 还在等键；`OK <设备>` / `UP` / `DOWN` / `TIMEOUT` / `CANCELLED` */
     suspend fun checkResult(): String = withContext(Dispatchers.IO) {
         Root.exec("${Root.q(Root.HM)} ctl check result")
     }

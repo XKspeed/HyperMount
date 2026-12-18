@@ -282,6 +282,11 @@ private fun LargeTitle(
                     text = subtitle,
                     fontSize = 13.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    // 有更新胶囊时别让版本号被挤出/换行：版本号先占自身宽度，
+                    // 空间不够时才省略；胶囊保持完整贴在后面。
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 subtitleExtra()
             }

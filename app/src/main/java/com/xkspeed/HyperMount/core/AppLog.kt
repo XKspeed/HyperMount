@@ -62,6 +62,9 @@ object AppLog {
     /** 单个日志文件上限 超了砍掉前半 防止无限膨胀 */
     private const val MAX_BYTES = 4 * 1024 * 1024L
 
+    /** 日志只留最近一天：按文件最后修改时间算（项目统一口径，不解析文件名日期） */
+    private const val RETAIN_MS = 24L * 60 * 60 * 1000
+
     private val writeLock = Any()
 
     private lateinit var appContext: Context
@@ -87,6 +90,9 @@ object AppLog {
         fallbackContext = context.applicationContext
 
         level = readLevel(context)
+
+        // 只留最近一天的日志：app.log 过期清空重建，crash 文件删过期留最新一份
+        pruneOldLogs()
 
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -333,6 +339,46 @@ object AppLog {
     /** 拿上下文；install 没跑过就用兜底 再没有就 null（调用方各自降级） */
     private fun ctx(): Context? =
         if (::appContext.isInitialized) appContext else fallbackContext
+
+    /**
+     * 只保留最近一天的日志（install 时跑一次）。
+     *
+     * - app.log 是单文件持续追加，不能按 mtime 删文件（删了连今天的也没了），
+     *   所以过期就清空重建；内部 + 外部副本都处理，否则 visibleFile 仍读到旧的。
+     * - crash-*.log 按 mtime 删掉超过一天的；全过期时留最新一份给崩溃弹窗现场。
+     * - 外部 crash-latest.log 是最新那份的镜像，只要最新一份还在就不动。
+     */
+    private fun pruneOldLogs() {
+        runCatching {
+            synchronized(writeLock) {
+                val cutoff = System.currentTimeMillis() - RETAIN_MS
+
+                // 1. app.log：最后写入早于一天就清空重建（保留文件本身）
+                val logs = listOfNotNull(appFile().takeIf { it.exists() }, externalDir()?.takeIf { it.exists() })
+                logs.forEach { f ->
+                    if (f.lastModified() < cutoff) {
+                        f.writeText("")
+                        Log.i(TAG, "应用日志已过一天 清空重建: ${f.absolutePath}")
+                    }
+                }
+
+                // 2. crash-*.log：内部 files/logs 与 cache/logs 两处都清
+                val ctx = ctx() ?: return@runCatching
+                val dirs = listOf(File(ctx.filesDir, DIR), File(ctx.cacheDir, DIR))
+                dirs.forEach { dir ->
+                    val files = dir.listFiles { f -> f.name.startsWith("crash-") && f.name.endsWith(".log") }
+                        ?: return@forEach
+                    val newest = files.maxByOrNull { it.lastModified() }
+                    files.forEach { f ->
+                        // 超过一天且不是最新一份，才删
+                        if (f.lastModified() < cutoff && f != newest) {
+                            f.delete()
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     private fun appFile(): File {
         val ctx = ctx()

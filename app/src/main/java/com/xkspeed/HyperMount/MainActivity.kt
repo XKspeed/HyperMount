@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import com.xkspeed.HyperMount.core.ComponentWatch
+import com.xkspeed.HyperMount.core.ComponentWatchService
 import com.xkspeed.HyperMount.core.McpService
 import com.xkspeed.HyperMount.core.mcp.McpConfig
 import com.xkspeed.HyperMount.i18n.AppLang
@@ -56,6 +58,10 @@ class MainActivity : ComponentActivity() {
         // MCP 开关是常驻的：上次开着 这次启动直接恢复监听
         McpConfig.load(this)
         if (McpConfig.enabled) McpService.start(this)
+
+        // 组件常驻：状态已在 Application 里 load 过，服务必须等 Activity 到前台再拉。
+        // 在 Application.onCreate 里拉会抛 ForegroundServiceStartNotAllowedException（踩过）。
+        if (ComponentWatch.enabled) ComponentWatchService.start(this)
 
         setContent {
             val controller = remember(

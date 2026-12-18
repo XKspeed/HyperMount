@@ -56,6 +56,7 @@ import com.xkspeed.HyperMount.core.Snapshots
 import com.xkspeed.HyperMount.core.ModuleState
 import com.xkspeed.HyperMount.core.Logcat
 import com.xkspeed.HyperMount.core.Module
+import com.xkspeed.HyperMount.core.VolumeRescue
 import com.xkspeed.HyperMount.core.UpdateInfo
 import com.xkspeed.HyperMount.ThemeState
 import com.xkspeed.HyperMount.i18n.t
@@ -157,37 +158,57 @@ fun MainPage(
     // 跑着就每 1.5 秒拉一次运行日志与状态
     LaunchedEffect(session?.file) {
         val s = session ?: return@LaunchedEffect
+        // 每轮无条件重置：开关关闭时 watchAndDecide 不跑，不能让上一轮的按键决定残留到这轮
+        VolumeRescue.decided = false
+        // 音量键救砖：开关打开时与脚本自动判定并存，并行等键；测试结束一并收掉。
+        // 按键结果由 VolumeRescue 写 LastRun + 同步脚本 RESULT_FILE。按键决定后脚本会因
+        // recovering 占位立刻停抓退出，收尾往运行日志写的"结果:"是占位值，不能让它覆盖
+        // 按键的真实结论——用 VolumeRescue.decided 挡一下（它在 settle 写 LastRun 前置位，
+        // 无竞态；守护页按键决定后直接 return，没有这问题）。
+        val keyJob = if (VolumeRescue.enabled) {
+            launch(Dispatchers.IO) {
+                VolumeRescue.watchAndDecide(context, s.file, s.seconds, LogConfig.componentRescue)
+            }
+        } else null
         // 只有「跑着 → 停下」这一刻才落盘，重进页面不刷新时间
         var wasRunning = MainUiState.running
         // 日志不再增长就慢慢看：守护静静待着时没必要每 1.5 秒问一次
         var lastSize = -1L
         var idle = 0
-        while (true) {
-            val p = Logcat.poll(s.file)
-            MainUiState.logLines = if (p.text.isBlank()) emptyList() else p.text.lines()
-            MainUiState.logSize = p.size
-            MainUiState.running = p.running
-            if (!p.running) {
-                MainUiState.rescued = Logcat.rescuedCount()
-                if (wasRunning) {
-                    // 结束时把结论落盘：SystemUI 反复重启时看不见界面 只能事后看
-                    val r = p.text.lineSequence()
-                        .lastOrNull { it.contains("结果:") }
-                        ?.substringAfter("结果:")?.trim().orEmpty()
-                    if (r.isNotBlank()) LastRun.save(context, Logcat.DEFAULT_PKG, r)
-                    // 只有本次真的救砖/回滚（脚本会给 rescue_count +1）才同步两侧计数。
-                    // 用结果 token 判断而不是计数差：脚本只在 rescued/rolled_back 时 +1，
-                    // 其余结果（crash / rollback_failed / no_crash）不同步，避免计数虚涨。
-                    if (r == "rescued" || r == "rolled_back") {
-                        MainUiState.rescued = Logcat.syncRescuedCount()
+        try {
+            while (true) {
+                val p = Logcat.poll(s.file)
+                MainUiState.logLines = if (p.text.isBlank()) emptyList() else p.text.lines()
+                MainUiState.logSize = p.size
+                MainUiState.running = p.running
+                if (!p.running) {
+                    MainUiState.rescued = Logcat.rescuedCount()
+                    // 按键已决定结果时：LastRun 已由 settle 写成真实结论，别用脚本收尾的占位覆盖。
+                    if (wasRunning && !VolumeRescue.decided) {
+                        // 结束时把结论落盘：SystemUI 反复重启时看不见界面 只能事后看
+                        // 音量键若已写过结果，脚本 RESULT_FILE 也会被同步，这里读到的就是按键结论
+                        val r = p.text.lineSequence()
+                            .lastOrNull { it.contains("结果:") }
+                            ?.substringAfter("结果:")?.trim().orEmpty()
+                        if (r.isNotBlank()) LastRun.save(context, Logcat.DEFAULT_PKG, r)
+                        // 只有本次真的救砖/回滚（脚本会给 rescue_count +1）才同步两侧计数。
+                        // 用结果 token 判断而不是计数差：脚本只在 rescued/rolled_back 时 +1，
+                        // 其余结果（crash / rollback_failed / no_crash）不同步，避免计数虚涨。
+                        if (r == "rescued" || r == "rolled_back") {
+                            MainUiState.rescued = Logcat.syncRescuedCount()
+                        }
                     }
+                    break
                 }
-                break
+                wasRunning = true
+                idle = if (p.size != lastSize) 0 else idle + 1
+                lastSize = p.size
+                delay(if (idle < 2) 1500L else 5000L)
             }
-            wasRunning = true
-            idle = if (p.size != lastSize) 0 else idle + 1
-            lastSize = p.size
-            delay(if (idle < 2) 1500L else 5000L)
+        } finally {
+            // 测试结束 / 离开页面 / 手动停止：掐掉可能还在等的等键后台进程
+            keyJob?.cancel()
+            Module.checkCancel()
         }
     }
 

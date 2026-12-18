@@ -26,6 +26,7 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <poll.h>
 #include <linux/input.h>
@@ -67,6 +68,12 @@ static char p_check_pid[PATH_MAX];
 static char p_check_out[PATH_MAX];
 static char p_check_tmp[PATH_MAX];
 static char p_check_cancel[PATH_MAX];
+/* App 存活看门狗：pid / guard pid / 开关（1=拉活）/ 停止标记 / 日志 */
+static char p_keep_pid[PATH_MAX];
+static char p_keep_guard[PATH_MAX];
+static char p_keep_enable[PATH_MAX];
+static char p_keep_stop[PATH_MAX];
+static char p_keep_out[PATH_MAX];
 
 /* ---------------- 小工具 ---------------- */
 
@@ -1179,8 +1186,186 @@ static void cmd_log_run(void) {
     else set_desc(L("boot_log_stopped"), NULL);
 }
 
-/*
- * 开机阶段：起开机日志、按需起全局救砖等待器。
+/* ---------------- App 存活看门狗（keepalive） ----------------
+ * 跟随「全局常驻救砖」开关：开着时盯 com.xkspeed.HyperMount 进程，
+ * 被杀就用 root am start 把 MainActivity 拉回前台；App 起来后由它自己
+ * 恢复常驻服务与通知。主进程 + guard 双进程互保，被 kill -9 也能补回。
+ * 开关状态落 bin/.work/keepalive.enable，清 App 数据不丢、开机能自恢复。
+ */
+
+#define APP_PKG "com.xkspeed.HyperMount"
+#define APP_ACTIVITY APP_PKG "/.MainActivity"
+
+static long app_pid(void) {
+    DIR *d = opendir("/proc");
+    if (!d) return -1;
+    struct dirent *e;
+    long found = -1;
+    while ((e = readdir(d))) {
+        if (!isdigit((unsigned char)e->d_name[0])) continue;
+        long pid = strtol(e->d_name, NULL, 10);
+        char p[64], buf[512];
+        snprintf(p, sizeof p, "/proc/%ld/cmdline", pid);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        /* cmdline 用 \0 分隔：第一段就是包名（com.xkspeed.HyperMount） */
+        if (strncmp(buf, APP_PKG, strlen(APP_PKG)) == 0) { found = pid; break; }
+    }
+    closedir(d);
+    return found;
+}
+
+static int keep_enabled(void) {
+    FILE *f = fopen(p_keep_enable, "r");
+    if (!f) return 0;
+    int v = 0;
+    fscanf(f, "%d", &v);
+    fclose(f);
+    return v == 1;
+}
+
+/* root 拉起 MainActivity：fork 出去跑，别卡住守护主循环 */
+static void keep_start_app(void) {
+    pid_t p = fork();
+    if (p != 0) { if (p > 0) { int st; waitpid(p, &st, 0); } return; }
+    detach_self();
+    char *const av[] = {
+        (char *)"/system/bin/am", (char *)"start",
+        (char *)"-n", (char *)APP_ACTIVITY,
+        (char *)"--user", (char *)"0", NULL
+    };
+    execv(av[0], av);
+    _exit(127);
+}
+
+/* guard：主进程死了就重新拉起。逻辑照搬 watchd 的双进程互保，简化版。 */
+static void keep_guard_main(void) {
+    detach_self();
+    int lock = open(p_keep_guard, O_RDWR | O_CREAT, 0644);
+    if (lock < 0) _exit(0);
+    if (flock(lock, LOCK_EX | LOCK_NB) != 0) { close(lock); _exit(0); }
+    fcntl(lock, F_SETFD, FD_CLOEXEC);
+    ftruncate(lock, 0);
+    dprintf(lock, "%d\n", (int)getpid());
+    int miss = 0;
+    for (;;) {
+        sleep(2);
+        if (access(p_keep_stop, F_OK) == 0) _exit(0);
+        if (!keep_enabled()) _exit(0);
+        long m = read_pidfile(p_keep_pid);
+        if (m > 0 && proc_alive(m)) { miss = 0; continue; }
+        if (++miss > 3) _exit(0);
+        /* 主进程没了：重新 exec 一份守护，argv[0] 保留角色路径 */
+        char *argv[] = {p_hm, (char *)"ctl", (char *)"keepalive", (char *)"daemon", NULL};
+        pid_t c = fork();
+        if (c == 0) { setsid(); execv(p_hm, argv); _exit(127); }
+        for (int i = 0; i < 10; i++) {
+            long np = read_pidfile(p_keep_pid);
+            if (np > 0 && proc_alive(np)) break;
+            usleep(300000);
+        }
+    }
+}
+
+/* 守护主进程：每 2 秒查一次 App，死了就拉；开关关或 stop 标记出现就退出 */
+static void keep_daemon_main(void) {
+    detach_self();
+    FILE *f = fopen(p_keep_pid, "w");
+    if (f) { fprintf(f, "%d\n", (int)getpid()); fclose(f); }
+
+    /* 拉一个 guard 互保（flock 保证只有一份） */
+    char *gargv[] = {p_hm, (char *)"ctl", (char *)"keepalive", (char *)"guard", NULL};
+    spawn_daemon(p_hm, gargv, NULL);
+
+    int tick = 0;
+    for (;;) {
+        sleep(2);
+        if (access(p_keep_stop, F_OK) == 0) break;
+        if (!keep_enabled()) break;
+        /* guard 死了补一个 */
+        if (++tick % 5 == 0) {
+            long gp = read_pidfile(p_keep_guard);
+            if (gp <= 0 || !proc_alive(gp))
+                spawn_daemon(p_hm, gargv, NULL);
+        }
+        long app = app_pid();
+        if (app <= 0 || !proc_alive(app)) {
+            FILE *o = fopen(p_keep_out, "a");
+            if (o) { fprintf(o, "app down, starting...\n"); fclose(o); }
+            keep_start_app();
+        }
+    }
+    unlink(p_keep_pid);
+}
+
+static int cmd_keepalive(const char *action) {
+    mkdirs(workdir);
+    if (!action) action = "status";
+
+    if (strcmp(action, "daemon") == 0) { keep_daemon_main(); return 0; }
+    if (strcmp(action, "guard") == 0) { keep_guard_main(); return 0; }
+
+    if (strcmp(action, "start") == 0) {
+        FILE *f = fopen(p_keep_enable, "w");
+        if (f) { fprintf(f, "1\n"); fclose(f); }
+        unlink(p_keep_stop);
+        long kp = read_pidfile(p_keep_pid);
+        if (kp > 0 && proc_alive(kp)) { printf("running=%ld\n", kp); return 0; }
+        char *argv[] = {p_hm, (char *)"ctl", (char *)"keepalive", (char *)"daemon", NULL};
+        pid_t p = spawn_daemon(p_hm, argv, p_keep_out);
+        if (p > 0) {
+            for (int i = 0; i < 20; i++) {
+                kp = read_pidfile(p_keep_pid);
+                if (kp > 0 && proc_alive(kp)) break;
+                usleep(100000);
+            }
+        }
+        printf(kp > 0 && proc_alive(kp) ? "started=%ld\n" : "fail\n", kp);
+        return kp > 0 && proc_alive(kp) ? 0 : 1;
+    }
+
+    if (strcmp(action, "stop") == 0) {
+        /* 先关开关 + 打停止标记，否则 guard 会把主进程拉回来 */
+        FILE *f = fopen(p_keep_enable, "w");
+        if (f) { fprintf(f, "0\n"); fclose(f); }
+        f = fopen(p_keep_stop, "w");
+        if (f) fclose(f);
+        long gp = read_pidfile(p_keep_guard);
+        if (gp > 0) kill((pid_t)gp, SIGTERM);
+        long kp = read_pidfile(p_keep_pid);
+        if (kp > 0 && proc_alive(kp)) {
+            kill((pid_t)kp, SIGTERM);
+            usleep(400000);
+            kill((pid_t)kp, SIGKILL);
+        }
+        unlink(p_keep_pid);
+        unlink(p_keep_guard);
+        for (;;) {
+            long p = find_by_cmdline("ctl keepalive daemon");
+            if (p <= 0) break;
+            kill((pid_t)p, SIGKILL);
+            usleep(50000);
+            if (!proc_alive(p)) break;
+        }
+        printf("stopped\n");
+        return 0;
+    }
+
+    /* status */
+    long kp = read_pidfile(p_keep_pid);
+    int run = kp > 0 && proc_alive(kp);
+    printf("support=1\n");
+    printf("running=%d\n", run ? 1 : 0);
+    printf("enabled=%d\n", keep_enabled() ? 1 : 0);
+    if (run) printf("pid=%ld\n", kp);
+    return 0;
+}
+
+/* 开机阶段：起开机日志、按需起全局救砖等待器。
  * 由 service.sh 调用，必须立刻返回 —— Magisk 会等 service.sh 结束。
  */static int cmd_boot_start(void) {
     char v[32];
@@ -1223,6 +1408,27 @@ static void cmd_log_run(void) {
             if (ok) {
                 sleep(15);
                 cmd_watch("start", "0");
+            }
+            _exit(0);
+        }
+    }
+
+    /* App 存活看门狗：开关在模块侧（清数据不丢），开机后按它决定是否拉起 */
+    if (keep_enabled()) {
+        pid_t p = fork();
+        if (p == 0) {
+            detach_self();
+            int ok = 0;
+            for (int i = 0; i < 300; i++) {
+                char b[PROP_VALUE_MAX] = "";
+                prop("sys.boot_completed", b, sizeof b);
+                if (strcmp(b, "1") == 0) { ok = 1; break; }
+                sleep(2);
+            }
+            if (ok) {
+                unlink(p_keep_stop);
+                long kp = read_pidfile(p_keep_pid);
+                if (!(kp > 0 && proc_alive(kp))) cmd_keepalive("start");
             }
             _exit(0);
         }
@@ -1380,6 +1586,44 @@ static void check_bg_run(int is_up) {
     _exit(0);
 }
 
+/* 后台子进程：观察期内持续等任意音量键（up/down 谁先按返回谁），结果原子写 check.out。
+ * 和 check_bg_run（校验用、按 keycode 收窄只盯一个键、固定 10 秒）不同：
+ * 这条供全局守护的观察期用——同时盯 up+down，超时可配，谁先按返回谁。
+ * 结果：UP / DOWN / TIMEOUT / CANCELLED。 */
+static void check_watch_bg(int sec) {
+    setsid();
+    int nul = open("/dev/null", O_RDWR);
+    if (nul >= 0) {
+        dup2(nul, 0);
+        dup2(nul, 1);
+        dup2(nul, 2);
+        if (nul > 2) close(nul);
+    }
+
+    int hitCode = 0;
+    char hitDev[PATH_MAX];
+    hitDev[0] = 0;
+    int r = hm_key_wait(1, 1, sec, p_check_cancel, &hitCode, hitDev, sizeof hitDev);
+
+    const char *res;
+    if (r > 0) {
+        res = (hitCode == KEY_VOLUMEUP) ? "UP" : "DOWN";
+    } else if (r < 0) {
+        res = "CANCELLED";
+    } else {
+        res = "TIMEOUT";
+    }
+
+    FILE *f = fopen(p_check_tmp, "w");
+    if (f) {
+        fprintf(f, "%s\n", res);
+        fclose(f);
+        rename(p_check_tmp, p_check_out);
+    }
+    unlink(p_check_pid);
+    _exit(0);
+}
+
 static int cmd_check(const char *sub, const char *a2, const char *a3) {
     /* .work 是运行时目录，安装/热同步会跳过它；只有"开始测试"那条链建过它。
      * 校验是独立入口，必须自己确保目录在，否则 probe 后台写 check.out/pid
@@ -1429,6 +1673,26 @@ static int cmd_check(const char *sub, const char *a2, const char *a3) {
         unlink(p_check_out);
         pid_t pid = fork();
         if (pid == 0) check_bg_run(is_up);
+        if (pid < 0) { printf("FAIL fork\n"); return 1; }
+        FILE *pf = fopen(p_check_pid, "w");
+        if (pf) { fprintf(pf, "%d\n", (int)pid); fclose(pf); }
+        printf("STARTED\n");
+        return 0;
+    }
+    /* 观察期持续等键：立即返回 STARTED，后台同时盯 up+down，超时 sec 秒。
+     * 结果写 check.out（UP/DOWN/TIMEOUT/CANCELLED），App 轮询 result 拿结果，
+     * cancel 随时掐掉。和 probe 共用一套 pid/out/cancel 文件，互不干扰（同一时刻只跑一条）。 */
+    if (strcmp(sub, "watch") == 0) {
+        int sec = 300;
+        if (a2 && *a2) {
+            int v = atoi(a2);
+            if (v > 0 && v <= 3600) sec = v;
+        }
+        check_cancel_all();
+        unlink(p_check_cancel);
+        unlink(p_check_out);
+        pid_t pid = fork();
+        if (pid == 0) check_watch_bg(sec);
         if (pid < 0) { printf("FAIL fork\n"); return 1; }
         FILE *pf = fopen(p_check_pid, "w");
         if (pf) { fprintf(pf, "%d\n", (int)pid); fclose(pf); }
@@ -1551,6 +1815,7 @@ static void usage(void) {
     printf("%s", L("ctl_usage_status"));
     printf("%s", L("ctl_usage_watch"));
     printf("  check env|keys|scan|up|down|save [up] [down]|verify\n");
+    printf("  keepalive start|stop|status\n");
     /* 署名：只在中文环境打，跟安装提示保持一致 */
     if (i18n_system_is_zh()) {
         printf("  此模块为@XKspeed所制作\n");
@@ -1623,6 +1888,11 @@ int main(int argc, char **argv) {
     join(p_check_out, sizeof p_check_out, workdir, "check.out");
     join(p_check_tmp, sizeof p_check_tmp, workdir, "check.out.tmp");
     join(p_check_cancel, sizeof p_check_cancel, workdir, "check.cancel");
+    join(p_keep_pid, sizeof p_keep_pid, workdir, "keepalive.pid");
+    join(p_keep_guard, sizeof p_keep_guard, workdir, "keepalive.guard");
+    join(p_keep_enable, sizeof p_keep_enable, workdir, "keepalive.enable");
+    join(p_keep_stop, sizeof p_keep_stop, workdir, "keepalive.stop");
+    join(p_keep_out, sizeof p_keep_out, workdir, "keepalive.out");
 
     if (i >= argc) { usage(); return 1; }
 
@@ -1642,6 +1912,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "boot-start") == 0) return cmd_boot_start();
     if (strcmp(cmd, "log-run") == 0) { cmd_log_run(); return 0; }
     if (strcmp(cmd, "check") == 0) return cmd_check(a1, a2, a3);
+    if (strcmp(cmd, "keepalive") == 0) return cmd_keepalive(a1);
 
     usage();
     return 1;

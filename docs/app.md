@@ -713,3 +713,142 @@
    - `SettingsPage.kt` 在「日志目录」下方新增「日志保留」：iOS 用 `IosMenuRow`、miuix 用 `LiquidSelectPreference`（复用页面现有 `select` Host），四个选项为 `1 天 / 3 天 / 7 天`，写入 `LOG_RETENTION_DAYS`。
 4. **日志口径**：`update.md` 新增「新增日志保留时长设置」「修复 apk.1 安装包无法选择」；`module/main/update.md` 更改段加「清理旧版残留配置项」。
 5. **验证**：`compileDebugKotlin --offline` 通过；`sh module/build-bin.sh` arm64 编译通过（`hm` 92072 → 91992 字节）。**尚未实机验证**——需用户确认：①MT 管理器里能看到并选中 `.apk.1`，界面待测选择后包名校验通过、开测正常，组件 `.apk.1` 开测能装；②设置页「日志保留」两套主题都显示在日志目录下方，改 1 / 3 / 7 写入生效；③老设备升级模块后 `settings.conf` 不再出现 `RESCUE_APK_PATH` / `CHECK_ANDROID_SDK` / `CHECK_DEVICE`。未提交未推送。
+
+## 批二十八（b7def48 之后，未提交）：组件全局常驻救砖
+
+1. **需求**：组件配置页（主页右上角）新增「全局常驻救砖」，与界面设置页那套全局常驻守护（模块 watchd）互斥；检测到系统界面组件 `miui.systemui.plugin`（装在 `/data/app`）被更新时，进入可自定义秒数的观察期，抓日志，流程直接复刻主页「开始测试」安装完成后的那段。
+2. **新增 `core/ComponentWatch.kt`**：App 本地状态（SharedPreferences `component_watch`），存开关 `enabled` 与观察秒数 `observeSeconds`（默认 60，范围 10~180）。事件源是 Android 包替换广播，不写模块 settings.conf。
+3. **新增 `core/ComponentWatchService.kt`**：前台服务保活 + 动态注册 `ACTION_PACKAGE_REPLACED`（`addDataScheme("package")`，targetSdk 37 用 `Context.RECEIVER_EXPORTED`。只认 `schemeSpecificPart == miui.systemui.plugin`；命中后以 `Logcat.start(targetApk = "")` 跳过安装、直接复刻安装后流程：抓宿主 `com.android.systemui` 的 crash 日志 + pluginMode 三路判定 + 回滚/装回救砖组件 + 写 LastRun + 同步救砖计数。观察期重复命中时取消上一轮，避免两轮日志互踩。`AndroidManifest.xml` 声明该服务（`specialUse`）。
+4. **互斥**：`ConfigPage` 开组件常驻时现读 `Module.watchStatus()`，watchd 在跑就 `watchStop()`；`InterfaceSettingsPage.toggleWatch` 开界面守护成功时，把 `ComponentWatch.enabled` 置 false、停组件服务。两处都 `ConfigBus.bump()` 刷新跨页状态。`MountApplication.onCreate` 里 `ComponentWatch.load()`，开着就重拉服务，进程重启后恢复监听。
+5. **UI**：`ConfigPage` 的「抓取」卡下方新增「组件守护」卡（iOS `IosGroup` / miuix `SmallTitle+SectionCard`），开关 `全局常驻救砖` + 副标题；观察时长滑条随开关用 `AnimatedVisibility` 收起/展开，两套主题各自写全 `t()` 文案。
+6. **更新日志**：`update.md` latest 新增「新增组件全局常驻救砖」。模块端无改动，未动 `module/main/update.md`。
+7. **验证**：`compileDebugKotlin --offline` 通过。**尚未实机验证**——需用户确认：①开组件常驻后更新 miui.systemui.plugin，是否在观察期抓到宿主日志并提交砖/回滚、LastRun 是否落盘；②两套主题开关与观察时长显示、互斥（开一个另一个自动关）是否正常；③进程被杀/重启后常驻监听是否恢复。未提交未推送。
+
+## 批二十九（批二十八之后，未提交）：右上角按钮持久位置 + 观察期卡修正
+
+1. **需求**：① iOS 一级页右上角按钮未设置持久位置，切到隐藏状态栏的界面时跳动（小标题走 `stableStatusBarsPadding`、底栏走 `stableNavigationBarHeight` 都不跳，唯独按钮跳）；② 组件配置页观察时长显示条件写反，且不该单独开一个分区，要和「全局常驻救砖」同一张卡。
+2. **跳动根因**：右上角按钮由官方 `GlasmioNavigationScaffold` 的 header 绘制（App.kt `iosHeader`，约 1809 / 1979 行），顶部间距走 aar 内部 `glasmioPageHeaderInsets`（`statusBars` 感知可见性，`GlasmioPageSafeArea.kt:60`），状态栏隐藏时归零，按钮上跳一个状态栏高度。小标题/底栏走 `*IgnoringVisibility` 稳定高度不跳。
+3. **改法（保 morph）**：不把按钮挪回自绘顶栏（那会丢官方 group 的切页 morph），改为给每个 `GlasmioHeaderAction` 的 content 套一层 `StableTopButton`（App.kt 新增 @Composable，约 2165 行）：`offset(y = stableStatusBarHeight() - statusBars)`，实时为 0 时补满稳定高度，使按钮绝对位置恒定。offset 不改测量，官方 group 的 presence/scale/位移 morph 照常跑。四个按钮（重启 / 界面设置 / 配置 / 主题）的 content 都包了。
+4. **观察期修正（ConfigPage.kt）**：iOS 与 miuix 都把「观察时长」滑条并进「组件守护」同一张卡，删掉原来独立的 `IosGroup("观察期")` / `SectionCard` 分区；显示条件由 `visible = ComponentWatch.enabled` 反转为 `visible = !ComponentWatch.enabled`（开关关闭时才露出给人调，开着时收起）。
+5. **更新日志**：`update.md` latest 修复段加「修复 iOS 右上角按钮切换页面时跳动」；观察期合卡属 UI 改动，并入已有「改进应用UI」。模块端无改动，`module/main/update.md` 未动。
+6. **验证**：`compileDebugKotlin --offline` 通过。**尚未实机验证**——需用户确认：①切到隐藏状态栏的界面再回来，右上角按钮不再跳；②切页时 1↔2 按钮 morph 动画正常；③组件配置页观察时长与开关同卡、开关关闭时显示、开启时收起。未提交未推送。
+
+## 批三十（批二十九之后，未提交）：右上角按钮跳动改由 Glasmio 库源头修复
+
+1. **背景**：批二十九用 `StableTopButton` 给每个 `GlasmioHeaderAction` 的图标 content 套 `offset(y=稳定−实时)`，实测「按钮**背景**仍上跳、没吃到持久化」。根因：aar 里按钮分两层画——图标 `layer.content()`（GlasmioNavigationScaffold.kt:1071）和玻璃背景 `GlassSurface`（`:1083` hitActions），两层在同一 Layout 里 `placeRelative(x,0)`（`:1174/:1177`）叠放，整体由 header 的 `padding(top=headerTop)`（`:399`）定位；`headerTop` 取 `glasmioPageHeaderInsets`（`statusBars` 感知可见性），状态栏隐藏时归零。只补图标 content → 图标稳、背景跳且错位。
+2. **为什么改源码**：Glasmio 是编译好的 aar 依赖（`io.github.neoruaa.glasmio:glasmio-scaffold:0.1.6`），本地 `source/Glasmio` 那份源码改了不生效；`GlasmioHeaderSpec`/`HeaderAction` 都没暴露 header 垂直间距参数（`:73-103`），App 侧无法从外部推动背景层。用户拍板：拉源码、联网编、替换 AAR。`source/Glasmio` 本地仓库与 origin/main 同步（0 0，VERSION_NAME=0.1.6），ghfast.top 代理 DNS 不通不影响（本地已是最新）。
+3. **改法（源头）**：`glasmio-scaffold/.../GlasmioNavigationScaffold.kt` 的 `headerTop` 由 `glasmioPageHeaderInsets` 改为 `maxOf(headerInsets, statusBarsIgnoringVisibility)`——状态栏显示时两者相等（行为不变），隐藏时用持久化高度兜底，header 整体（图标+玻璃背景+morph）钉在稳定位置。给 `GlasmioNavigationScaffold` 加 `@OptIn(ExperimentalLayoutApi::class)`（`statusBarsIgnoringVisibility` 是实验 API）。`GlasmioPageSafeArea.kt` 的 `glasmioPageHeaderInsets` 未动（避免波及横屏 12dp margin 逻辑）；第二处 headerTop（`:595` 滚动渐隐）未动。
+4. **编译**：`source/Glasmio` 联网 `./gradlew :glasmio-scaffold:assembleRelease`。为对齐本机 NDK 临时把 `glasmio-glass/build.gradle.kts` 的 `ndkVersion` 由 27.1.12297006 改为本地有的 27.2.12479018（仅本地编译用，不随 AAR 下发）；`local.properties` 指向 /opt/android-sdk + /tmp/ndk/android-ndk-r27c。新 AAR 726889 字节（旧 699650），classes.jar 已含 `getStatusBarsIgnoringVisibility`。
+5. **接入**：备份旧 AAR 到 `/tmp/glasmio-scaffold-0.1.6.aar.bak`，用新 AAR 覆盖 `~/.gradle/local-m2/io/github/neoruaa/glasmio/glasmio-scaffold/0.1.6/glasmio-scaffold-0.1.6.aar`，清掉 `modules-2` 与 `transforms` 里 scaffold 的旧缓存。App 侧 `build.gradle.kts` 零改动。
+6. **App 侧回退**：删掉批二十九加的 `StableTopButton`（@Composable + 4 处 content 包裹）及其 import（`WindowInsets`/`statusBars`/`asPaddingValues`/`navigationBars`/`stableStatusBarHeight`），避免图标在库已修复后再被补一次。ConfigPage 的开关 toast 去掉（用户要求开启常驻救砖不弹 toast）。
+7. **验证**：`compileDebugKotlin --offline` 通过；核对 App 编译产物里的 scaffold classes.jar 含 `getStatusBarsIgnoringVisibility`，确认吃到新 AAR。更新日志 `update.md` 已有「修复 iOS 右上角按钮切换页面时跳动」条目（批二十九加，同一问题），本轮换实现不需要新条目；两份 update.md 未改。模块端无改动。
+8. **注意**：本次 AAR 替换只改了本地 `~/.gradle/local-m2` 与 `source/Glasmio` 源码，**未进 suiapp 仓库**。CI 或换机器编译会从 Maven 拉回官方 0.1.6（无此修复），需把改好的 scaffold AAR 一并纳入发布/本地镜像才持久。未提交未推送。
+
+## 批三十一（批三十之后，未提交）：修复 Glasmio AAR 版本混杂导致的启动崩溃
+
+1. **现象**：装机启动即崩，`NoClassDefFoundError: io/github/neoruaa/glasmio/ui/GlasmioNavigationBarStyle`，调用链 `GlasmioPageSafeAreaKt.getGlasmioPageHeaderInsets:62 → GlasmioAdaptiveNavigationKt.usesHorizontalNavigationBar:149 → glasmioNavigationBarStyle:142 → adaptiveNavigationBarStyle:153`，最终 ClassNotFound。
+2. **根因**：批三十只把 HEAD 源码（6a9b620，12-12）编的 scaffold AAR 替换进本地 maven，ui/core/glass/icons/preference 仍是官方 0.1.6。而 HEAD scaffold 相对官方 0.1.6 新增了横屏导航逻辑，引用了 HEAD ui 才有的 `GlasmioNavigationBarStyle`（定义在 `glasmio-ui/.../GlassBottomBar.kt:140`）等一批类；官方 0.1.6 ui AAR（381 类）没有这些 → 运行时缺类。本地 Glasmio 是浅克隆（depth=1，仅 HEAD），拿不到官方 0.1.6 对应的旧源码。
+3. **修法**：不再混搭，把 HEAD 源码全量 `./gradlew assembleRelease` 编出的 6 个 AAR（core/glass/icons/ui/scaffold/preference）全部覆盖本地 maven 的 0.1.6，清掉 `modules-2`/`transforms` 缓存。修前已将官方 AAR 备份到 `/tmp/glasmio-official-aar/`。
+4. **验证**：`compileDebugKotlin --offline --refresh-dependencies` BUILD SUCCESSFUL（App 代码按官方 0.1.6 写，HEAD 全套 API 兼容，未改 App 源码）。核对 App 编译产物：ui classes.jar 含 `GlasmioNavigationBarStyle.class`，scaffold classes.jar 含 `getStatusBarsIgnoringVisibility`（批三十的持久位置修复）。打 debug 包 `HyperMount-debug-20.00.10.zip`。**尚未实机验证**。
+5. **注意**：批三十末提到的「AAR 替换未进仓库、CI/换机器会拉回官方 0.1.6」问题依旧——本次是本机 full-glasmio 源码版本统一，换机器仍会崩，除非把这套 AAR 纳入仓库/本地镜像。未提交未推送。
+
+## 批三十二（批三十一之后，未提交）：修复组件常驻后台启动前台服务导致的启动崩溃
+
+1. **现象**：装机启动即崩，`ForegroundServiceStartNotAllowedException: startForegroundService() not allowed: service .../.core.ComponentWatchService`，调用链 `ComponentWatchService$Companion.start:176 → MountApplication.onCreate:35`。
+2. **根因**：批二十八加的「进程重启恢复监听」把 `ComponentWatchService.start()` 放进了 `MountApplication.onCreate`。Application 创建时进程仍在后台，Android 12+ 禁止从后台 `startForegroundService()`，直接抛异常把整个 App 启动打挂。MCP 服务（McpService）正确做法是放在 `MainActivity.onCreate` 前台时机恢复。
+3. **修法**：`MountApplication.kt` 只保留 `ComponentWatch.load(this)`，删掉 `if (enabled) start()` 与 import；`MainActivity.kt` 仿照 MCP，在 `McpService.start` 旁加 `if (ComponentWatch.enabled) ComponentWatchService.start(this)`（前台时机）；`ComponentWatchService.start()` 加 `runCatching` 兜底，后台被拒只记日志不崩，下次 Activity 冷启动会再试。
+4. **验证**：`compileDebugKotlin --offline` 通过；打 debug 包 `HyperMount-debug-23.19.45.zip`。**尚未实机验证**——需用户确认能正常启动不再崩、组件常驻开关仍能在冷启动后恢复监听。未提交未推送。
+
+## 批三十三（批三十二之后，未提交）：app.log 只留一天 + 组件常驻救砖复刻完整测试流程
+
+1. **需求**：① 应用日志 app.log 只保留最近一天内容（用户选连 crash 文件一起清）；② 组件全局常驻救砖「监控启动了但救不回来」，用户要求「按原本的测试逻辑」——不改判定口径、沿用现有 recover。
+2. **app.log 清理（core/AppLog.kt）**：新增 `RETAIN_MS=24h` 常量；`install()` 里调 `pruneOldLogs()`（一次性、持有 writeLock）。app.log 是单文件持续追加，过期不能删文件（会连今天的也没了），改为 mtime 早于 cutoff 就 `writeText("")` 清空重建，内部 files/logs 与外部副本都处理；crash-*.log 在内部 files/logs 与 cache/logs 两处按 mtime 删超一天的，全过期时保留最新一份给 pendingCrash 弹窗现场；外部 crash-latest.log 是最新一份镜像不动。判断口径统一用 lastModified（项目惯例），不解析文件名日期（无年份、跨年有歧义）。
+3. **组件救砖根因**：调查确认 ComponentWatchService 本就走组件页同一份 SCRIPT_BODY（同一 Logcat.start / watch_crash / recover），并非「没用组件页的 SH」。真正问题是旧实现传 `targetApk=""` 跳过安装，只被动等一次自然崩溃：脚本开头 `logcat -c -b crash`（Logcat.kt:451）把更新瞬间崩溃抹掉，且 fatalThreshold=3 要求累计 3 次 SystemUI fatal，单次自然崩溃够不着 → 判定永不命中 → 从不执行 pm install/uninstall。组件页测试之所以能救，是因为「装包」会让 SystemUI 反复重启凑够判定。
+4. **修法（core/ComponentWatchService.kt observe）**：广播命中后改走完整组件页测试流程——`pm path miui.systemui.plugin` 拿刚更新生效的 apk（挂载时即挂载点）→ `Logcat.stageTarget` 暂存 → 以非空 `targetApk` 调 `Logcat.start`，让脚本真正 install_apk 重装一遍触发判定，后面 watch_crash → recover → LastRun 全部沿用原本逻辑。补救砖包存在性预检（比照 MainPage.kt:266-271，配了却读不到就跳过）。判定口径、fatalThreshold、recover 一律不动，符合用户「按原本测试逻辑」。
+5. **更新日志**：`update.md` latest 修复段补「修复组件常驻救砖不生效」「修复组件常驻开机启动崩溃」（后者是批三十二的启动崩溃修复，迟记于此）；更改段补「应用日志只保留一天」。模块端无改动，`module/main/update.md` 未动。
+6. **验证**：`compileDebugKotlin --offline --rerun-tasks` BUILD SUCCESSFUL。打 debug 包 `HyperMount-debug-23.27.07.zip`。**尚未实机验证**——需用户确认：①更新组件后观察期是否重装组件、命中崩溃并提交砖/回滚、LastRun 落盘；②app.log 隔天启动后是否清空重建、crash 文件超一天是否被清（保留最新一份）。未提交未推送。
+
+## 批三十四（批三十三之后，未提交）：组件常驻撤销重装、改按键决定救砖 + 观察时长范围调整
+
+1. **需求**：用户否掉批三十三的「重装组件 apk 凑 fatal 判定」，要求「不要重装一遍」，改为「像界面页那样由音量键决定救不救」；观察时长下限改 90 秒、上限 300 秒、默认 180 秒。
+2. **观察时长（core/ComponentWatch.kt）**：MIN 10→90、MAX 180→300、DEFAULT 60→180；`load()` 的 coerceIn 自动把老设备旧值抬进新区间。配置页两套 UI 的滑块范围都读这俩常量，无需改 UI。
+3. **关键调查**：组件这套（MainPage + Logcat 脚本）本来没有音量环节，全自动判定；真正「按音量+救砖、音量−取消」在模块端 `actiond.c:1262-1453`（覆盖 SystemUI 挂载点，服务界面页）。App 端 `check` 系列只能单键等 10 秒，脚本无外部触发钩子。底层 `hm_key_wait(1,1,sec)` 已支持同时盯 up/down 且超时可配——这是复刻按键语义的正解。
+4. **模块端（module/src/ctl.c）**：`cmd_check` 新增 `watch <sec>` 子命令 + `check_watch_bg()`，后台调 `hm_key_wait(1,1,sec,p_check_cancel,...)`，把 UP/DOWN/TIMEOUT/CANCELLED 原子写 check.out，复用 probe/result/cancel 那套 pid/out/cancel 文件协议。
+5. **App 端接口（core/Module.kt）**：新增 `checkWatch(seconds)`（调 `hm ctl check watch`）；新增 `rescueComponent(rescueApk)`——有救砖包就 cp 到 /data/local/tmp 再 pm install 装回（和脚本 recover 一致），没有就走 `rollbackComponent()` 回滚预装版。
+6. **组件守护（core/ComponentWatchService.kt observe）**：撤销重装——去掉 `pm path` + `stageTarget` + 非空 targetApk，`targetApk=""`、`autoRollback=false` 只抓日志；起 `Logcat.start` 后立即 `checkWatch(seconds)` 持续等键，轮询 `checkResult`：UP→`rescueComponent` 写 rescued/rolled_back、DOWN→写 kept、TIMEOUT/CANCELLED→保留现状；收尾 `checkCancel`，没按键决定时读脚本结论兜底。类注释同步更新。
+7. **更新日志**：`update.md` latest 修复段加「修复组件常驻救砖重装问题」；UI 范围变化并入已有「改进应用UI」。模块端 `module/main/update.md` 新增段加「新增观察期持续等音量键命令」。
+8. **验证**：`compileDebugKotlin --offline --rerun-tasks` BUILD SUCCESSFUL；`module/build-bin.sh` arm64 编译 hm 通过（92328 字节）。**尚未实机验证**，未提交未推送。
+
+## 批三十五（未提交）：组件音量键救砖开关 + logcat 单文件复用与残留清理
+
+1. **需求**：用户反馈设备上有一个 logcat 跑一小时不停；要求配置页顶部新增独立开关「启用音量键救砖」，给组件两条路径（组件页手动测试 + 组件全局常驻）同时加上音量键逻辑（界面页那套是模块端 actiond，保持原样）；按键与脚本自动判定**并存**；界面崩溃导致 PID 变化时重新 logcat 要先杀旧进程、复用同一文件，一次测试最多一个 log 文件。用户强调"换单文件应该就不会（泄漏）"——但单文件不解决孤儿进程，另做了清理兜底。
+2. **音量键开关（core/VolumeRescue.kt 新建）**：独立 SharedPreferences `volume_rescue`，`enabled` Compose 状态；`watchAndDecide(ctx, sessionFile, seconds, rescueApk)` 封装 `checkWatch`→轮询 `checkResult`→UP 救砖 / DOWN 取消 / 脚本先结束返回 false，`settle()` 写 LastRun + 同步计数 + `Logcat.writeResult` 同步脚本 RESULT_FILE，避免按键结果被脚本 no_crash 覆盖。`finally` 里 `checkCancel`。
+3. **配置页（ui/ConfigPage.kt）**：两套主题都在最顶部新增独立 card，toggle 只改 `VolumeRescue.enabled` + save，独立于常驻开关。`MountApplication.kt` 启动时 `VolumeRescue.load`。
+4. **组件手动测试（ui/MainPage.kt）**：`LaunchedEffect(session?.file)` 日志轮询期间，开关打开时并行 `launch(IO) watchAndDecide`；`finally` 里 cancel keyJob + `Module.checkCancel`，测试结束/离开/停止都收掉等键后台。测试仍走 autoReplace 自动判定，两路并存。
+5. **组件守护（core/ComponentWatchService.kt）**：`autoRollback` 恢复 true、`pluginMode` 恢复 true、fatalThreshold 读模块状态（恢复自动判定）；只有 `VolumeRescue.enabled` 时才起 `watchAndDecide`，按键决定则不读脚本结论、否则 `pollUntilEnd` 兜底。类注释同步。
+6. **logcat 脚本（core/Logcat.kt SCRIPT_BODY）**：
+   - 新增第 12 个参数 `LPIDF`（`logcatPidFile()`，files 目录 `sui_test.logcat.pid`），两处启动分支（setsid/nohup）都传。
+   - 抽 `start_logcat()`：先按 LPIDF 杀旧 logcat，再 `logcat -b crash -v threadtime >> "$OUT"`（**append 不截断**，一次测试全程一个 OUT 文件），把新 PID 写 LPIDF。
+   - 主抓取从 `sleep DUR` 改为按秒 `_T` 循环：`pidof PKG | awk '{print $1}'` 与 `_LAST_PID` 比较，变化即 `start_logcat()` 复用文件重抓；`RESULT_FILE != no_crash` 时 break。
+   - `watch_crash` 命中瞬间先 `echo recovering > RESULT_FILE` 占位，避免 recover 里 killall 引起的 PID 变化触发误重抓、灌进装包流水；真结果 recover 后覆盖。
+   - trap / 正常收尾 / App `start()` / `stop()` 都按 LPIDF 杀当前 logcat 并删文件，修孤儿进程泄漏。
+   - 新增 `Logcat.writeResult(result)` 供音量键外部决定同步进 RESULT_FILE。
+7. **更新日志**：`update.md` latest 新增段加「新增组件音量键救砖开关」，修复段加「修复日志进程残留不停」「修复界面重启产生多个日志」，UI 变化并入已有「改进应用UI」。模块端 C 代码未改，`module/main/update.md` 未动，本批只打 App 包。
+8. **验证**：`compileDebugKotlin --offline --rerun-tasks` BUILD SUCCESSFUL（仅无关 deprecation 警告）；导出生成脚本 `sh -n` 通过，参数顺序 $11=救砖包 / $12=LPIDF 核对无误。**尚未实机验证**，未提交未推送。待确认：①配置页顶部开关出现、两主题都在；②手动测试/组件守护观察期按音量+救砖、音量−取消，与自动判定并存；③界面重启 PID 变化时日志仍是一个文件、旧 logcat 被杀；④不再有跑一小时不停的 logcat。
+
+## 批三十六（未提交）：按键救砖时不再重启 logcat + 结果占位防覆盖
+
+1. **需求**：用户指出「救砖那次安装不需要启动 logcat，因为是已经验证过的组件」。上一批加的「PID 变化重抓 logcat」把按键救砖 `killall com.android.systemui` 引起的 PID 变化也当成待测组件崩溃，重抓一路 logcat，把装包流水灌进日志。
+2. **两条救砖路径对照**：自动路径（脚本内 `watch_crash → recover`）命中时先 `echo recovering > RESULT_FILE` 再 kill logcat，主循环见非 no_crash 就 break，**本就不会重抓**；只有按键路径（`VolumeRescue → Module.rescueComponent`，手动测试 + 组件守护共用）是 App 端直接 pm install、脚本不知情，主循环仍在跑，漏了占位——这才是要补的。
+3. **core/VolumeRescue.kt**：UP 分支在 `rescueComponent` 前先 `Logcat.writeResult("recovering")` 落占位，脚本主循环下轮读到即 break、收尾 kill logcat，救砖安装期间不再有 logcat；真结果由 settle 装完后覆盖。
+4. **结果竞态**：改为「脚本立刻退出」后暴露一个竞态——脚本收尾把 `recovering` 占位 `log "结果:"` 写进 `$RUN`，而手动页主轮询从 `$RUN` 读"结果:"行写 LastRun，会用占位覆盖 settle 写的真结果。修法：`VolumeRescue.decided`（@Volatile）在 `settle()` 写 LastRun **之前**置位，手动页 `MainPage.kt` 主轮询 `!p.running` 分支加 `!VolumeRescue.decided` 守卫跳过；每轮 effect 开头无条件 `decided=false`（覆盖开关关闭、watchAndDecide 不跑的情况）。守护页按键决定后直接 return，不走 pollUntilEnd，不受影响。
+5. **脚本收尾那行 `log "结果:"` 保留**：自动路径无按键时靠它写 LastRun，删了会丢结论；只在 App 侧挡住占位覆盖。
+6. **更新日志**：`update.md` latest 修复段加「修复按键救砖时日志重复抓取」。模块端 C 代码未动，`module/main/update.md` 未动，本批只打 App 包。
+7. **验证**：`compileDebugKotlin --offline --rerun-tasks` BUILD SUCCESSFUL（仅无关 deprecation 警告）。**尚未实机验证**，未提交未推送。待确认：按键救砖期间不再重抓 logcat、日志里没有装包流水，且 LastRun/救砖次数仍是真实结果。
+
+## 批三十七（未提交）：模块看门狗拉活 App + 音量键开关去副标题 + native 崩溃漏判修复
+
+1. **需求**：①配置页顶部开关标题「启用音量键救砖」改「音量键救砖」、去掉副标题（两主题）。②全局常驻救砖新增存活逻辑，App 被杀也能拉回显示通知防误杀。③反馈「有时能记录日志但 60KB 不触发救砖」。
+2. **需求对齐**：用两轮 AskUserQuestion 定死——存活选「模块 root 看门狗盯 App 进程、被杀 am start 拉 MainActivity」（非重写组件常驻到模块）；范围「跟随常驻开关」；明确告知界面端 watchd 本就不会拉 App、Android 强停后只有 root am start 能拉回 Activity。看门狗取"任一常驻开则 enable"（两开关互斥，统一对账）。
+3. **60KB bug 调查结论**：`crash_hit` 按大小阈值 5KB 判定健康、60KB crash 日志必触发；`autoReplace`/组件守护 `autoRollback` 恒 true（watch_crash 必启动）。用户上传日志是 `beginning of events` 装包流水、零崩溃特征——真因是抓错缓冲或旧包（批三十四 autoRollback=false）。最小修复：`crash_hit` 把漏判的 `name: PKG` 换成 tombstone 的 `>>> PKG <<<` 匹配（和 fatal_lines 一致）。
+4. **UI（ConfigPage.kt）**：两主题顶部开关标题改「音量键救砖」，iOS 删 subtitle、miuix 删 summary，整行删除。
+5. **模块端（module/src/ctl.c）**：新增 keepalive 机制（单 ELF `hm ctl keepalive start|stop|status|daemon|guard`）：
+   - `app_pid()` 按 cmdline 首段找 `com.xkspeed.HyperMount`；`keep_start_app()` fork 后 root `/system/bin/am start -n com.xkspeed.HyperMount/.MainActivity --user 0`。
+   - 主进程 `keep_daemon_main()` 每 2 秒查 App，不在就拉起；guard 双进程互保（flock + pid 探活 + 重 exec，照搬 watchd）。
+   - 状态落 `bin/.work/keepalive.enable`（跟随开关、清数据不丢），stop 先关 enable + 打 stop 标记防 guard 拉回，再 kill 两进程 + cmdline 扫残留。
+   - 加 `#include <sys/file.h>`；`cmd_boot_start` 读 enable 开机自启；usage 加一行。
+   - 编译 hm 94960 字节（原 92328）。
+6. **App 端**：`Module.kt` 新增 `keepAliveStart/Stop/Status` + `syncKeepAlive()`（读 `watchStatus().running || ComponentWatch.enabled` 决定 start/stop）。`ConfigPage.toggleComponentWatch` 与 `InterfaceSettingsPage.toggleWatch` 末尾都调 `syncKeepAlive()` 对账。
+7. **闭环**：看门狗是 root 进程、开机由 service.sh → cmd_boot_start 拉起、状态在模块侧；App 被杀 → am start 拉 MainActivity → onCreate 现有逻辑按 enabled 拉 ComponentWatchService / App.kt LaunchedEffect 拉 DaemonService，通知恢复。
+8. **更新日志**：`update.md` 新增「新增常驻服务防误杀拉活」、修复「修复原生崩溃救砖漏判」，UI 并入已有「改进应用UI」；`module/main/update.md` 新增「新增应用常驻防误杀守护」。
+9. **验证**：`compileDebugKotlin --offline --rerun-tasks` BUILD SUCCESSFUL；生成脚本 `sh -n` 通过、tombstone 匹配行确认在脚本中；模块 C `build-bin.sh` arm64 编译 hm 通过。**尚未实机验证**，未提交未推送。待确认：①开关文案；②开任一常驻后杀 App 能被拉回、通知恢复；③关常驻后不再拉；④开机自启；⑤root am start 在该机型/系统能成功（后台启动限制风险）。
+
+## 批三十八（未提交）：组件守护最大时长拉到 10 分钟 + 音量键窗口缩到开头 1 分钟
+
+1. **需求**：用户实测那份 60KB crash 日志是延迟崩溃——组件更新后约 4 分钟才连崩 10 次，而守护默认 180 秒观察期在崩溃发生前就关了判定窗口，日志抓到了却没人判。澄清「回滚肯定开着、开始测试能救回」后定位为窗口错配，非判定逻辑坏。用户定：观察时长改名「最大时长」、内置默认 600 秒（10 分钟），音量键只在开头 1 分钟有效，超时交回脚本自动判定。
+2. **根因链（对比两路径）**：开始测试 `targetApk=staged` 装包当场制造崩溃，落进判定窗口内 → 第一秒命中 `Process: com.android.systemui` 救回；组件守护 `targetApk=""` 不装包，靠自然崩溃，默认 180 秒窗口在 01:05 就关（`watch_crash` 被收尾 kill），而崩溃 01:06:15 才起，60KB 全是判定停了之后孤儿 logcat 续写的——所以「有日志、没救砖」。判定脚本本身健康（crash_hit 包名+5KB 大小双路必然命中）。
+3. **core/ComponentWatch.kt**：`DEFAULT_OBSERVE_SECONDS` 180→600、范围 MIN 90→60 / MAX 300→900，新增 `KEY_WINDOW_SECONDS=60`（音量键窗口）。旧设备存的 180 经 `coerceIn(60,900)` 保留原值不变——**要注意**：这版是默认值改 600，但已有设备若存过旧值不会自动跳到 600，需实机确认清空偏好或用户手动调。注释同步。
+4. **core/ComponentWatchService.kt**：守护 `seconds=observeSeconds`（最长 600）不变；音量键等键改传 `KEY_WINDOW_SECONDS`（60），超时后 `watchAndDecide` 返回 false，走 `pollUntilEnd` 读脚本结论，脚本仍盯满 600 秒。日志文案「观察期」→「最长守护」。
+5. **core/VolumeRescue.kt**：`watchAndDecide` 的 `seconds` 明确为等键窗口（非守护总时长）；循环新增 `TIMEOUT`/`CANCELLED` 分支——等键窗口结束就 break 交回脚本，否则会每秒空转 checkResult 白耗 su 调用。返回 false 由调用方读脚本自动判定结论。
+6. **ui/ConfigPage.kt**：两主题滑块标题「观察时长 / Observe for」→「最大时长 / Max duration」，读的还是 `ComponentWatch.MIN/MAX_OBSERVE_SECONDS`（范围随常量变 60~900）。注释同步。
+7. **am start 认知纠正**：用户指出 root 的 `am start` 是前台启动语义、uid 0 在后台启动白名单，不受后台限制约束——上一批把它列为「唯一风险点」是多虑，撤回。真正拉不起只有 force-stop 状态。代码无需改。
+8. **更新日志**：`update.md` 修复段加「修复组件守护错过延迟崩溃」，UI 标题改名并入已有「改进应用UI」。模块端 C 未动，`module/main/update.md` 不动，本批只打 App 包（版本号截断修复另记，见下）。
+
+待补：版本号截断修复的子代理调查结论。
+
+
+## 批三十八续：组件页版本号有更新时被截断
+
+1. **需求**：用户反馈「组件页的版本号有时会被截断，在界面页有更新的情况下」。
+2. **调查结论**：版本号文本本身不含更新标记，不会变长。真因在 `ui/component/glass/ScrollPage.kt:276-288` 的 `LargeTitle`——版本号 `Text` 和更新胶囊 `subtitleExtra()` 塞进同一个无约束 `Row`（无 weight/maxLines/overflow）。平时胶囊不占位，版本号正常；有更新时胶囊进入布局占固定宽度，把版本号挤窄/挤出，即「截断」。两个一级页共用这段：主页(MainPage) 版本号 `v${AppVersion.name}` + App 更新胶囊，界面页(HomePage) 模块版本 + 模块更新胶囊。英文文案更长、版本名更长时更易触发，解释「有时」。
+3. **修复（ScrollPage.kt 一处，覆盖两套主题）**：版本号 `Text` 加 `maxLines=1` + `overflow=TextOverflow.Ellipsis` + `Modifier.weight(1f, fill=false)`——版本号先按自身内容占宽、胶囊保持完整贴后，空间不足时才省略版本号。`TextOverflow`/`RowScope` 早已 import，无新增依赖；一级页版本号副标题保留，符合 UI 规范。
+4. **偏好 key 迁移（core/ComponentWatch.kt）**：`load/save` 的秒数 key 从 `seconds` 换成 `max_seconds`——真机上 toggle 常驻时已把旧 180 写进 `seconds`，若仍用 `coerceIn(60,900)` 会保留 180、升级后盖不住延迟崩溃；换新 key 让旧值读不到、落到新默认 600。
+
+## 批三十九（未提交）：配置页 miuix 卡片对齐设置页风格
+
+1. **需求**：用户反馈「MIUI X 主题下组件配置页太夸张，请看设置页，开关 card 有点难看」。
+2. **差异定位**：设置页 `SectionCard { SwitchPreference(...) }` 直接放 preference，用控件自带内边距；配置页每个 `SectionCard` 里多套了一层 `Column(Modifier.padding(horizontal=16.dp, vertical=8.dp))`，滑杆还传 `insideMargin(horizontal=0.dp, vertical=14.dp)` 去抵消这层 padding——双重补偿，缩进更深、卡片被撑高，所以显得夸张。iOS 分支的 `IosGroup` 本来就直接放 row、无此问题，不动。
+3. **修复（ui/ConfigPage.kt miuix 分支）**：三张卡（音量键救砖 / 抓取 / 组件守护）统一去掉外层 `Column(padding)`，preference 直接放 `SectionCard`，滑杆去掉自定义 `insideMargin` 改用默认（BasicComponentDefaults.InsideMargin）。三张卡是同一问题，全改避免风格割裂。
+4. **清理**：删掉不再用的 `Column` / `PaddingValues` / `padding` / `Modifier` 四个 import（`dp` 仍用于 bottomPadding 保留）。
+5. **更新日志**：属 UI 改动，并入已有「改进应用UI」，不单列。模块端未动，只打 App 包。
+6. **验证**：`compileDebugKotlin --offline --rerun-tasks` BUILD SUCCESSFUL。**尚未实机验证**，未提交未推送。待确认：miuix 配置页三张卡与设置页观感一致、不再夸张，滑杆内边距正常。

@@ -31,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.xkspeed.HyperMount.core.CRASH_LIMIT_MANUAL
+import com.xkspeed.HyperMount.core.ComponentWatch
+import com.xkspeed.HyperMount.core.ComponentWatchService
 import com.xkspeed.HyperMount.core.ConfigBus
 import com.xkspeed.HyperMount.core.DaemonService
 import com.xkspeed.HyperMount.core.DaemonStatus
@@ -247,6 +249,12 @@ fun InterfaceSettingsPage(
             } else if (on != status.running) {
                 toast(context, if (on) t("没能启动 检查一下 root 授权", "Couldn't start — check the root grant") else t("没能停止", "Couldn't stop"))
             } else if (on) {
+                // 互斥：界面全局常驻与组件全局常驻不能同时开，开这个就关掉那个
+                if (ComponentWatch.enabled) {
+                    ComponentWatch.enabled = false
+                    ComponentWatch.save(context)
+                    ComponentWatchService.stop(context)
+                }
                 // 守护跑起来就把前台服务拉起来 切后台/锁屏才不会被系统清掉
                 DaemonService.start(context)
             } else {
@@ -254,6 +262,8 @@ fun InterfaceSettingsPage(
                 val st = runCatching { Module.daemonStatus() }.getOrDefault(DaemonStatus())
                 if (!st.testing) DaemonService.stop(context)
             }
+            // App 存活看门狗跟随「任一常驻开着」对账（界面常驻是其中之一）
+            Module.syncKeepAlive()
         }
     }
 

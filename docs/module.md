@@ -160,3 +160,23 @@
 3. **升级合并**：`install.c` 新增 `legacy_conf_key()`，`step_merge_conf()` 把旧配置里未使用的 `RESCUE_APK_PATH` / `CHECK_ANDROID_SDK` / `CHECK_DEVICE` 直接丢弃，不再追加进新配置。
 4. **日志口径**：用户无可见变化，`module/main/update.md` 更改段加「清理旧版残留配置项」。
 5. **验证**：`sh module/build-bin.sh` arm64 编译通过，`hm` 92072 → 91992 字节。未实机验证、未提交未推送。
+
+### 2026-12-18 批（配合 App 批三十四，未提交）：新增观察期持续等音量键命令
+
+> 背景：组件全局常驻救砖从「重装组件凑 fatal 判定」改为「像界面页那样按键决定救不救」。App 端 check 系列只能单键等 10 秒，需要模块端提供「观察期内同时盯 up/down、超时可配」的等键命令。
+
+1. **`ctl.c` 新增 `check watch <sec>`**：`cmd_check` 加分支 + `check_watch_bg()`，后台 `setsid` 后调 `hm_key_wait(1,1,sec,p_check_cancel,...)`，结果 UP/DOWN/TIMEOUT/CANCELLED 原子写 check.out（tmp+rename），和 probe 共用 pid/out/cancel 三件套、同一时刻只跑一条。sec 缺省 300、钳在 1~3600。
+2. **复用现有协议**：App 走 `hm ctl check watch` → `check result` 取一次性结果 → `check cancel` 掐掉；无需新增文件。
+3. **底层能力**：`hm_key_wait(1,1,...)` 本就支持同时盯两键、谁先按返回谁，本次只是把它通过 check 子命令暴露给 App，keysel 内核未改。
+4. **验证**：`sh module/build-bin.sh` arm64 编译通过，`hm` 92328 字节。未实机验证、未提交未推送。
+
+### 2026-12-19 批（配合 App 批三十七，未提交）：新增应用常驻防误杀守护 keepalive
+
+> 需求：全局常驻救砖要能在 App 被杀后把应用拉回、恢复通知防误杀。选「只盯 App 进程 + 跟随常驻开关」，不做组件事件检测下沉。
+
+1. **`ctl.c` 新增 keepalive 子命令**（`hm ctl keepalive start|stop|status|daemon|guard`）：全部实现在 ctl.c，复用 spawn_daemon / find_by_cmdline / proc_alive / read_pidfile / detach_self，不改 hm_main.c 分发、不加新 ELF。
+2. **`app_pid()`**：读 /proc/*/cmdline 首段比 `com.xkspeed.HyperMount`（不用 comm，15 字符会截断）。`keep_start_app()` fork 后 root `am start -n .../.MainActivity --user 0`，解除强停冻结（等同用户点图标）。
+3. **双进程互保**：`keep_daemon_main` 每 2 秒查 App + 补 guard；`keep_guard_main` 用 flock 唯一锁，主进程被 kill -9 后重 exec 拉回。状态文件 `bin/.work/keepalive.{pid,guard,enable,stop,out}`。
+4. **stop 协议**：先写 enable=0 + 建 stop 标记，再 kill guard/主进程 + find_by_cmdline("ctl keepalive daemon") 扫残留，防 guard 反复拉回。
+5. **开关持久化在模块侧**：enable 文件清 App 数据不丢；`cmd_boot_start` 开机等 boot_completed 后读 enable 决定是否拉起，跟随 App 端 `Module.syncKeepAlive()` 对账。
+6. **验证**：`build-bin.sh` arm64 编译通过，hm 94960 字节。未实机验证、未提交未推送。

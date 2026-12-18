@@ -70,6 +70,16 @@
                 android:value="维持 root 救砖守护进程 防止系统冻结" />
         </service>
 
+        <!-- 组件常驻守护：动态注册包替换广播，界面组件更新后自动抓日志救砖 -->
+        <service
+            android:name=".core.ComponentWatchService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="监听系统界面组件更新 命中后抓日志并自动救砖" />
+        </service>
+
         <!-- MCP：给局域网里的 AI 客户端提供 传包 / 跑测试 / 取日志 的接口 -->
         <service
             android:name=".core.McpService"

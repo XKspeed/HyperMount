@@ -113,9 +113,34 @@ object Logcat {
         return if (dir.isBlank()) "" else "$dir/sui_test.pid"
     }
 
+    /**
+     * logcat 子进程自己的 pid 文件。
+     *
+     * 主脚本 pid 被 kill -9 时 EXIT/TERM trap 来不及跑，logcat 会变孤儿一直写
+     * （设备上见过跑了半小时不停的）。把 logcat 的 pid 单独落盘，start() 启动前
+     * 和 stop() 收尾时按它把残留 logcat 一并掐掉。
+     */
+    private fun logcatPidFile(): String {
+        val dir = workDir()
+        return if (dir.isBlank()) "" else "$dir/sui_test.logcat.pid"
+    }
+
     fun runLog(): String {
         val dir = workDir()
         return if (dir.isBlank()) "" else "$dir/sui_test.log"
+    }
+
+    /**
+     * 把外部（音量键快捷救砖）的决定同步进脚本的 RESULT_FILE。
+     *
+     * 脚本收尾时会读它打「结果: X」，主流程的 LastRun 落盘也读这一行。
+     * 不写的话：音量键已经救砖，脚本却按 no_crash 收尾，会把 LastRun 覆盖回去。
+     */
+    suspend fun writeResult(result: String) = withContext(Dispatchers.IO) {
+        val run = runLog()
+        if (run.isBlank()) return@withContext
+        val resultFile = "${run.substringBeforeLast('/')}/last_result"
+        Root.exec("echo ${Root.q(result)} > $resultFile 2>/dev/null")
     }
 
     const val DEFAULT_PKG = "com.android.systemui"
@@ -149,9 +174,11 @@ object Logcat {
         # $9 1=plugin 增强判定（崩溃次数/日志疯长/堆栈占比）
         # $10 plugin 模式下累计崩溃几次触发（SystemUI fatal 行数）
         # $11 组件救砖 apk 路径 空 = 回滚到系统预装版
+        # $12 logcat 子进程 pid 文件（主脚本被强杀时用它清残留 logcat）
         OUT="@1"
         RUN="@2"
         PIDF="@3"
+        LPIDF="@{12}"
         PKG="@4"
         DUR="@5"
         TARGET_APK="@6"
@@ -183,6 +210,24 @@ object Logcat {
         exec >>"@RUN" 2>&1
 
         log() { echo "[@(date +%H:%M:%S)] @1"; }
+
+        # 起一路 logcat 抓 crash 缓冲，追加到同一个 OUT（不截断）。
+        # 一次测试全程只有 OUT 这一个日志文件：界面崩溃重启导致 PID 变化时，
+        # 先收掉上一路 logcat 再用 >> 复用同一文件重抓，不会出现第二个 log 文件。
+        # 当前 logcat 的 pid 写进 LPIDF：主脚本被强杀、trap 来不及跑时，
+        # App 启动前/停止时按 LPIDF 把残留 logcat 一并掐掉（修孤儿进程泄漏）。
+        start_logcat() {
+            _old=@(cat "@LPIDF" 2>/dev/null)
+            if [ -n "@_old" ]; then
+                kill "@_old" 2>/dev/null
+                sleep 0.3
+                kill -9 "@_old" 2>/dev/null
+            fi
+            logcat -b crash -v threadtime >> "@OUT" 2>/dev/null &
+            LPID=@!
+            echo "@LPID" > "@LPIDF"
+            log "logcat 启动 PID: @LPID"
+        }
 
         # 装包：pm 放后台跑 前台每 5 秒写一行进度 最多等 180 秒
         # 之前直接 R=@(pm install ...) 会把输出全攒在变量里 pm 不返回就一行都不写
@@ -264,7 +309,9 @@ object Logcat {
             [ -f "@LOG_FILE" ] || return 1
             if [ -n "@PKG" ]; then
                 grep -qF "Process: @PKG" "@LOG_FILE" 2>/dev/null && return 0
-                grep -qF "name: @PKG" "@LOG_FILE" 2>/dev/null && return 0
+                # native tombstone：name: 后跟线程名，包名在 >>> ... <<< 里，
+                # 只匹配 name: @PKG 会漏判（fatal_lines 也用这个模式）
+                grep -qF ">>> @PKG <<<" "@LOG_FILE" 2>/dev/null && return 0
             fi
             if [ "@THRESHOLD" -gt 0 ]; then
                 SZ=@(stat -c%s "@LOG_FILE" 2>/dev/null || echo 0)
@@ -415,8 +462,13 @@ object Logcat {
                     else
                         log "检测到 @HIT 先停日志再回滚"
                     fi
-                    # 先停记录日志：安装/回滚会让界面反复重启 继续抓只会灌进装包流水
-                    kill "@LPID" 2>/dev/null
+                    # 先落一个占位结果：主循环见 RESULT_FILE 非 no_crash 就不再按 PID 重抓，
+                    # 否则 recover 里 killall SystemUI 引起的 PID 变化会让它误重抓、灌进装包流水。
+                    # 真正结果在 recover 完成后覆盖。
+                    echo recovering > "@RESULT_FILE"
+                    # 从 LPIDF 读当前 pid：PID 变化重抓后 LPID 变量已更新，但 watch_crash
+                    # 是独立子进程 看不到主 shell 的变量，读文件才拿得到最新那一路
+                    kill "@(cat "@LPIDF" 2>/dev/null)" 2>/dev/null
                     log "日志抓取已停止 开始恢复"
                     recover
                     RR=@?
@@ -470,13 +522,14 @@ object Logcat {
             log "当前PID: 无（未运行）"
         fi
 
+        # 起第一路 logcat（start_logcat 复用同一 OUT，pid 写 LPIDF）
         # 只读 crash 缓冲：FATAL EXCEPTION 与 native tombstone 都在这里
         # events 缓冲全是 system_server 的装包事件 跟崩溃无关 之前那些安装日志就是从这来的
-        logcat -b crash -v threadtime -f "@OUT" &
-        LPID=@!
-        log "logcat PID: @LPID 开始抓 @DUR 秒"
+        start_logcat
+        log "开始抓 @DUR 秒"
 
-        trap 'kill @LPID 2>/dev/null; [ -n "@MON" ] && kill @MON 2>/dev/null; [ "@(cat "@PIDF" 2>/dev/null)" = "@@" ] && rm -f "@PIDF"; exit 0' TERM INT
+        # 强杀主脚本时 trap 也要清掉当前 logcat（从 LPIDF 读，重抓后仍是最新一路）
+        trap 'kill @(cat "@LPIDF" 2>/dev/null) 2>/dev/null; [ -n "@MON" ] && kill @MON 2>/dev/null; rm -f "@LPIDF"; [ "@(cat "@PIDF" 2>/dev/null)" = "@@" ] && rm -f "@PIDF"; exit 0' TERM INT
 
         MON=""
         if [ "@ROLLBACK" = "1" ]; then
@@ -486,13 +539,30 @@ object Logcat {
             log "没有开启自动回滚 跳过崩溃监控"
         fi
 
-        sleep "@DUR"
+        # 抓取主循环：按秒计满 DUR。期间目标进程 PID 变化（组件崩溃导致界面重启）
+        # 就复用同一个 OUT 重抓一路 logcat——先杀旧的避免两路同时写同一文件。
+        # watch_crash 命中后会把 RESULT_FILE 改成非 no_crash 并停日志，这时不再重抓。
+        _T=0
+        _LAST_PID="@OLD"
+        while [ "@_T" -lt "@DUR" ]; do
+            sleep 1
+            _T=@((_T + 1))
+            _res=@(cat "@RESULT_FILE" 2>/dev/null)
+            [ "@_res" != "no_crash" ] && break
+            _cur=@(pidof "@PKG" 2>/dev/null | awk '{print @1}')
+            if [ -n "@_cur" ] && [ "@_cur" != "@_LAST_PID" ]; then
+                log "目标PID变化 @_LAST_PID -> @_cur 复用同一日志重抓"
+                _LAST_PID="@_cur"
+                start_logcat
+            fi
+        done
 
-        kill "@LPID" 2>/dev/null
+        kill "@(cat "@LPIDF" 2>/dev/null)" 2>/dev/null
         if [ -n "@MON" ]; then kill "@MON" 2>/dev/null; fi
         sleep 1
-        kill -9 "@LPID" 2>/dev/null
+        kill -9 "@(cat "@LPIDF" 2>/dev/null)" 2>/dev/null
         if [ -n "@MON" ]; then kill -9 "@MON" 2>/dev/null; fi
+        rm -f "@LPIDF"
 
         NEW=@(pidof "@PKG" 2>/dev/null)
         if [ -n "@NEW" ]; then
@@ -568,6 +638,7 @@ object Logcat {
             val target = dir
             val SCRIPT = scriptFile()
             val PID_FILE = pidFile()
+            val LPID_FILE = logcatPidFile()
             val RUN_LOG = runLog()
             if (SCRIPT.isBlank() || PID_FILE.isBlank()) {
                 return@withContext StartResult.Fail(t("应用私有目录不可用", "App-private storage is unavailable"))
@@ -594,10 +665,13 @@ object Logcat {
                 // 上一轮没停干净的进程先收掉 不然两份 logcat 一起写
                 append("p=\$(cat $PID_FILE 2>/dev/null); ")
                 append("[ -n \"\$p\" ] && kill -9 \"\$p\" 2>/dev/null; ")
+                // 主脚本被强杀、trap 没跑成时 logcat 会成孤儿一直写（设备上见过跑半小时不停）
+                append("lp=\$(cat $LPID_FILE 2>/dev/null); ")
+                append("[ -n \"\$lp\" ] && kill -9 \"\$lp\" 2>/dev/null; ")
                 append("if command -v pgrep >/dev/null 2>&1; then ")
                 append("for q in \$(pgrep -f 'sui_test_.*\\.sh' 2>/dev/null); do ")
                 append("[ \"\$q\" != \"\$\$\" ] && kill -9 \"\$q\" 2>/dev/null; done; fi; ")
-                append("rm -f $PID_FILE; ")
+                append("rm -f $PID_FILE $LPID_FILE; ")
                 append("if command -v setsid >/dev/null 2>&1; then ")
                 append("(setsid sh $SCRIPT ${Root.q(file)} ${Root.q(RUN_LOG)} $PID_FILE ")
                 append("${Root.q(pkg)} $seconds ")
@@ -606,6 +680,7 @@ object Logcat {
                 append("${if (pluginMode) 1 else 0} ")
                 append("${fatalThreshold.coerceAtLeast(1)} ")
                 append("${Root.q(rescueApk)} ")
+                append("$LPID_FILE ")
                 append(">/dev/null 2>&1 &); ")
                 append("else ")
                 append("(nohup sh $SCRIPT ${Root.q(file)} ${Root.q(RUN_LOG)} $PID_FILE ")
@@ -615,6 +690,7 @@ object Logcat {
                 append("${if (pluginMode) 1 else 0} ")
                 append("${fatalThreshold.coerceAtLeast(1)} ")
                 append("${Root.q(rescueApk)} ")
+                append("$LPID_FILE ")
                 append(">/dev/null 2>&1 &); ")
                 append("fi; ")
                 // 等脚本把 pid 写出来再读：解码 + chmod + 起 sh 在系统忙时要好几秒，
@@ -651,13 +727,18 @@ object Logcat {
         // 和 start 串行：否则 stop 慢半拍会把新一轮的 PID 文件删掉 新一轮立刻“结束”
         lifecycle.withLock {
             val PID_FILE = pidFile()
+            val LPID_FILE = logcatPidFile()
             val pid = Root.exec("cat $PID_FILE 2>/dev/null").trim()
             if (pid.isBlank()) {
+                // 主脚本不在了也要清残留 logcat（它可能成孤儿还在写）
+                Root.exec("lp=\$(cat $LPID_FILE 2>/dev/null); [ -n \"\$lp\" ] && kill -9 \"\$lp\" 2>/dev/null; rm -f $LPID_FILE")
                 pruneStage()
                 return@withContext false
             }
             Root.exec(
-                "kill $pid 2>/dev/null; sleep 0.4; kill -9 $pid 2>/dev/null; " +
+                // 先掐 logcat：主脚本若已被 SIGKILL trap 不会跑，这里兜底清孤儿
+                "lp=\$(cat $LPID_FILE 2>/dev/null); [ -n \"\$lp\" ] && kill -9 \"\$lp\" 2>/dev/null; rm -f $LPID_FILE; " +
+                    "kill $pid 2>/dev/null; sleep 0.4; kill -9 $pid 2>/dev/null; " +
                     // 文件里还是自己那个 pid 才删 新一轮已经写进去的话不能动
                     "[ \"\$(cat $PID_FILE 2>/dev/null)\" = \"$pid\" ] && rm -f $PID_FILE",
             )
